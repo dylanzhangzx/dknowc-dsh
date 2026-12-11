@@ -32,7 +32,7 @@ from typing import Any, Dict, List, Tuple
 
 import calc_legal
 # dsh：内核抽离到插件内兄弟 skill「溯源核验报告生成器」（dk-trace-report），
-# 此处注入其 scripts 目录到 sys.path；母版同目录形态下目录不存在、行为不变。
+# 此处注入其 scripts 目录到 sys.path；上游单 skill 形态下目录不存在、行为不变。
 import sys as _sys
 from pathlib import Path as _Path
 _KERNEL_DIR = _Path(__file__).resolve().parent.parent.parent / "dk-trace-report" / "scripts"

@@ -643,7 +643,7 @@ def classify_check_value(raw: Any) -> Tuple[str, str]:
     兼容多种写法：`pass` / `true` / `通过` / `通过：说明文字` / `✓` 等；
     值后面的说明文字保留下来供核验单展示。无法识别的状态按未记录（none）处理：
     描述性文本不等于"未通过"——红项只给显式声明的未通过，避免书写格式问题
-    被放大成核验未通过（2026-09-20 WorkBuddy 实测：Agent 把备注写成自检值导致 5/7 红项）。
+    被放大成核验未通过（2026-09-20 实测：Agent 把备注写成自检值导致 5/7 红项）。
     """
     text = str(raw or "").strip()
     lowered = text.lower()
@@ -2918,7 +2918,7 @@ def render_html(payload: Dict[str, Any], title: str, answer_override: str = "", 
             _rest = answer[answer.index(_first) + len(_first):].lstrip("\n")
             answer = f"# {_first}\n{_rest}"
     sources = align_sources_to_answer(answer, extract_sources(payload, snapshot_enabled=snapshot_enabled))
-    # 角标按首次出现顺序重排为 1..N（含材料卡同步重编号与未引用分组），WorkBuddy 实测反馈要求
+    # 角标按首次出现顺序重排为 1..N（含材料卡同步重编号与未引用分组），实测反馈要求
     answer, sources = renumber_citations(answer, sources)
     # 1.0.2：内容判断全部归 AI——渲染器不做任何"某句是否被原文支持"的判断，
     # 只保证结构（角标绑定、摘录可比对、不可引用材料不作依据、自检有据）。

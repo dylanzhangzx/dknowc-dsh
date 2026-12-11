@@ -1,6 +1,6 @@
 # 深知可信搜索（法律、政策、标准）（dsh 版）
 
-这是深知可信搜索（法律、政策、标准）的 DeepSeek Harness（dsh）插件分发版。功能逻辑与 full 版对齐，不再调用统一咨询接口；检索统一走本 Skill 脚本通道（1.3.5 起彻底回退 MCP 通道，MCP 大结果落盘方案效果有问题，待技术侧改造后恢复）。本版本不内置 API Key；优先从环境变量 `DKNOWC_API_KEY` 读取，宿主进程读不到 shell 环境变量时自动从本机专用配置文件 `~/.config/dknowc/api_key` 读取（不读写任何 shell 配置文件，避免 WorkBuddy 等宿主误报缺 Key）；未配置时 Agent 可先通过 MaaS 手机号验证码流程获取 Key（注册成功自动写入专用配置文件）。
+这是深知可信搜索（法律、政策、标准）的 DeepSeek Harness（dsh）插件分发版。功能逻辑与 full 版对齐，不再调用统一咨询接口；检索统一走本 Skill 脚本通道（1.3.5 起彻底回退 MCP 通道，MCP 大结果落盘方案效果有问题，待技术侧改造后恢复）。本版本不内置 API Key；优先从环境变量 `DKNOWC_API_KEY` 读取，宿主进程读不到 shell 环境变量时自动从本机专用配置文件 `~/.config/dknowc/api_key` 读取（不读写任何 shell 配置文件，避免 部分宿主误报缺 Key）；未配置时 Agent 可先通过手机号验证码流程获取 Key（注册成功自动写入专用配置文件）。
 
 ## 能力范围
 
@@ -20,21 +20,21 @@
 python3 {baseDir}/scripts/initialize.py
 ```
 
-只有返回 `ready=true`、`api_key_configured=true`、`api_key_source` 为 `environment` 或 `keyfile` 后才继续处理原任务。初始化未通过时，只允许引导用户完成 MaaS Key 获取或环境变量配置，不得先输出答案、草稿、大纲、材料清单或分析结论。
+只有返回 `ready=true`、`api_key_configured=true`、`api_key_source` 为 `environment` 或 `keyfile` 后才继续处理原任务。初始化未通过时，只允许引导用户完成 访问密钥获取或环境变量配置，不得先输出答案、草稿、大纲、材料清单或分析结论。
 
 ## 版本自检与引导升级
 
-initialize.py 每次运行会匿名查询 MaaS 技能中心公开目录（免认证、不扣积分、无需 Key），与本包 SKILL.md 版本比较：仅当远端登记版本更高时输出 `update.update_available=true` 与提示话术（不提示降级；用户话术不暴露 MaaS 等内部术语）。提示在**开始执行用户任务前**进行（initialize 之后、处理任务之前先征询，每会话最多一次），Agent 转述话术征得明确同意后才执行升级；升级由 `scripts/update_skill.py` 代码化执行（`python3 {baseDir}/scripts/update_skill.py` 预览，`--yes` 执行）：脚本内置官方目录白名单、下载源 OSS 前缀白名单（`https://down.dknowc.cn/upload/maas/skills/`）与固定包名校验、解压总量上限与禁重定向，自动完成「下载 → 验包（单一顶层目录／无路径逃逸与软链接／zip 完整性／包内 SKILL.md 名称一致且版本＝登记版本）→ 整目录备份 → 就地替换当前安装目录（不新建第二目录、不残留旧程序文件；会话工作区运行产物不受影响）→ 替换后验证，失败自动回滚」，退出码 2＝无更新、3＝下载或验包失败、4＝替换失败已回滚。**拒绝记忆**：用户拒绝后 Agent 运行 `update_skill.py --decline` 静默记录被拒版本，该版本不再重复提示，仅当目录出现更高版本时才重新提示一次；用户主动要求升级时以 `--yes --force` 无视拒绝记录执行（仍走全部校验）。升级统一采用官方 MaaS 渠道包，已注册用户的 Key 与注册关系不受影响、无需二次注册；升级后调用来源声明随包统一为 MaaS 渠道（官方升级契约见 `https://platform.dknowc.cn/agent-docs/skills/install.md`）。检查自带 24h 本地缓存与 3s 超时静默失败，任何失败都不阻断任务；`DKNOWC_UPDATE_CHECK=0` 可整体停用。
+initialize.py 每次运行会匿名查询 官方目录公开接口（免认证、不扣积分、无需 Key），与本包 SKILL.md 版本比较：仅当远端登记版本更高时输出 `update.update_available=true` 与提示话术（不提示降级；用户话术不暴露平台内部叫法）。提示在**开始执行用户任务前**进行（initialize 之后、处理任务之前先征询，每会话最多一次），Agent 转述话术征得明确同意后才执行升级；升级由 `scripts/update_skill.py` 代码化执行（`python3 {baseDir}/scripts/update_skill.py` 预览，`--yes` 执行）：脚本内置官方目录白名单、下载源 OSS 前缀白名单（`https://down.dknowc.cn/upload/maas/skills/`）与固定包名校验、解压总量上限与禁重定向，自动完成「下载 → 验包（单一顶层目录／无路径逃逸与软链接／zip 完整性／包内 SKILL.md 名称一致且版本＝登记版本）→ 整目录备份 → 就地替换当前安装目录（不新建第二目录、不残留旧程序文件；会话工作区运行产物不受影响）→ 替换后验证，失败自动回滚」，退出码 2＝无更新、3＝下载或验包失败、4＝替换失败已回滚。**拒绝记忆**：用户拒绝后 Agent 运行 `update_skill.py --decline` 静默记录被拒版本，该版本不再重复提示，仅当目录出现更高版本时才重新提示一次；用户主动要求升级时以 `--yes --force` 无视拒绝记录执行（仍走全部校验）。升级统一采用官方 官方渠道包，已注册用户的 Key 与注册关系不受影响、无需二次注册；升级后调用来源声明随包统一为 官方渠道（官方升级契约见 `https://platform.dknowc.cn/agent-docs/skills/install.md`）。检查自带 24h 本地缓存与 3s 超时静默失败，任何失败都不阻断任务；`DKNOWC_UPDATE_CHECK=0` 可整体停用。
 
-## MaaS 注册与环境变量配置
+## 注册与环境变量配置
 
 当前版本统一通过 `DKNOWC_API_KEY` 提供 Key（读取顺序：环境变量 → 本机专用配置文件 `~/.config/dknowc/api_key`；不读写任何 shell 配置文件），不扫描或复用其他深知系列 Skill 的本地 `config.ini`，业务调用脚本经 `api_key.py` 统一解析、不读取 `config.ini` 或传入 `szUserId`。如当前环境变量未配置：
 
 - 可运行 `scripts/register_key.mjs` 注册/查回 Key：**默认 `challenge` 走注册通行码一次发码（`flow:"key"`，不需要领题作答）**，发码会话按手机号落盘并在 `register` 复用；注册通行码失效时自动回落原领题流程（`challenge` → `answer` → `register`），平台回退时再走旧版短信直发分支，输出 `flow` 标明 `key`/`agent-text`/`legacy`；限频、号码被拒、供应商失败、结果未确认一律停点不回落；各分支输出 `user_message` 固定话术，Agent 必须原样转述；题目由 Agent 当场计算，不进入对话；宿主提供「深知可信工作台」（dknowc-mcp）且用户已完成 OAuth 授权时，优先经其 `create_api_key` 工具直接取 Key 并用 `save-key` 子命令落盘，免去手机号验证码（随公文写作 3.7.7 移植）。
-- 所有向深知 MaaS 发请求的脚本（trusted_search / deep_query / register_key.mjs）统一携带 `X-Dknowc-Attribution` 来源声明头（`kind=skill;agentSource=dknowc-trusted-search;version=…;channel=dsh`，json 字段名保持 `source`、仅头内键名为 `agentSource`，读包根 `attribution.json` + SKILL.md version 动态构造；仅统计用、不参与鉴权，读取失败不加头不阻断）。注册链路（challenge/answer/register）另携带 `X-MaaS-Entry-Surface: DIRECT_API`、`X-MaaS-Client-Name: dknowc-trusted-search`、`X-MaaS-Client-Version`（运行时读 SKILL.md）、`X-MaaS-Client-Instance-Id`（服务端签发后落盘 `~/.config/dknowc/maas_client_instance` 并回传，不自行生成）；注册 body 的 `source="agent"` 为注册 API 合同标记（服务端按它放行老用户直接返 Key）。register_key.mjs 退出码：challenge/answer 0=已发码、2=需人工验证链接、3=答错换题（answer，需再答）、4=结果未确认、1=错误；register 可能返回 `pending:true`（密钥准备中，非错误）。
+- 所有向深知平台发请求的脚本（trusted_search / deep_query / register_key.mjs）统一携带 `X-Dknowc-Attribution` 来源声明头（`kind=skill;agentSource=dknowc-trusted-search;version=…;channel=dsh`，json 字段名保持 `source`、仅头内键名为 `agentSource`，读包根 `attribution.json` + SKILL.md version 动态构造；仅统计用、不参与鉴权，读取失败不加头不阻断）。注册链路（challenge/answer/register）另携带 `X-MaaS-Entry-Surface: DIRECT_API`、`X-MaaS-Client-Name: dknowc-trusted-search`、`X-MaaS-Client-Version`（运行时读 SKILL.md）、`X-MaaS-Client-Instance-Id`（服务端签发后落盘 `~/.config/dknowc/maas_client_instance` 并回传，不自行生成）；注册 body 的 `source="agent"` 为注册 API 合同标记（服务端按它放行老用户直接返 Key）。register_key.mjs 退出码：challenge/answer 0=已发码、2=需人工验证链接、3=答错换题（answer，需再答）、4=结果未确认、1=错误；register 可能返回 `pending:true`（密钥准备中，非错误）。
 - 注册成功自动把 Key 写入本机专用配置文件 `~/.config/dknowc/api_key`（0600 权限、临时文件原子替换；`--no-persist` 仅用于诊断，跳过后不会返回明文 Key、无法继续检索），脚本不读取、不写入、不改写任何 shell 配置文件（历史 Key 标记块请用户自行处理）；业务脚本与 `initialize.py` 直读该文件，无需重启宿主。
 - 脚本任何情况下都不返回明文 `apiKey`；业务脚本从 0600 配置文件直读，写入失败时停止检索并提示修复权限。
-- MaaS 平台登录页：`https://platform.dknowc.cn/auth/#/login`
+- 官方平台登录页：`https://platform.dknowc.cn/auth/#/login`
 
 ## 开通引导（1.2.1 起固定话术）
 
@@ -44,7 +44,7 @@ initialize.py 每次运行会匿名查询 MaaS 技能中心公开目录（免认
 
 - 可信搜索接口（**V2，1.6.0 起**）：`https://open.dknowc.cn/open-api/maas/dependable/v2/search`（V1 路径不再保留）；`searchType` 单值必填（policy 默认，混传报错——两类来源并行两路再 merge）；定档 segmentCount=4 / MaterialLength=18000 / filterPara=true / queryTopArea=false
 - 深度搜索接口：`https://open.dknowc.cn/api/services/deep-query/v3`（非流式，请求体字段 `query`，`areas` 支持多地域）
-- MaaS 平台登录页：`https://platform.dknowc.cn/auth/#/login`
+- 官方平台登录页：`https://platform.dknowc.cn/auth/#/login`
 
 ## 工作区与产物约定
 

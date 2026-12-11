@@ -214,7 +214,7 @@ def _to_article(item: Dict[str, Any], default_key: str = "") -> Dict[str, Any]:
     if item.get("pending"):
         article["pending"] = True
     # 法律场景审计字段透传（2026-11-04）：合并必须保留文章 ID 与选本/版本信息。
-    # 否则多路合并后下游按 文章Id 回填版本元数据会 KeyError（WorkBuddy 首测实测），
+    # 否则多路合并后下游按 文章Id 回填版本元数据会 KeyError（首测实测），
     # 版本状态/标记/选本依据也会在合并时丢失，报告只能显示“未记录”。
     for _field in (
         "文章Id", "文章类型", "发布或实施机构", "原始标题", "文件标签",
@@ -509,7 +509,7 @@ def main() -> None:
     # 显式材料编号（1.4.0）：给每篇材料盖上 `编号` = 它在合并产物中的 1-based 序号。
     # 渲染器优先读材料上的显式编号（render_trace_html.source_from_article 的 explicit_id），
     # 答案角标 [n] 因此锚定在一个"读得到"的编号上，不必让模型去数数组位置——
-    # 多路合并后总序号与各路内部的相对编号不同（实测：WorkBuddy 需反复确认才敢写），
+    # 多路合并后总序号与各路内部的相对编号不同（实测需反复确认才敢写），
     # 数错会静默绑到另一份材料且核验单不会报警，故改为显式锚点。
     for _idx, _art in enumerate(merged, start=1):
         _art["编号"] = _idx

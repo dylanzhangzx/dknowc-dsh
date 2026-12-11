@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """检查运行环境，并按用户授权保存可选的本地写作偏好。
 
-版本自检（引导式升级）：匿名查询 MaaS 技能目录公开接口，与本技能 SKILL.md 版本比较，
+版本自检（引导式升级）：匿名查询 官方目录公开接口，与本技能 SKILL.md 版本比较，
 仅远端版本更高时提示（不提示降级）。结果带 24h 本地缓存、3s 超时静默失败，
 任何失败都不阻断初始化、不影响退出语义；升级动作由 Agent 在用户明确同意后执行（见 SKILL.md）。
 """
@@ -21,7 +21,7 @@ from pathlib import Path
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 API_KEY_ENV = "DKNOWC_API_KEY"
 
-# 版本自检：MaaS 技能中心公开目录接口（与平台技能中心页面同源，免认证、不扣积分）。
+# 版本自检：官方目录公开接口接口（与平台技能中心页面同源，免认证、不扣积分）。
 # 目录与下载地址均为固定常量（不接受环境变量覆写，防止更新源被替换）；
 # download_url 必须落在官方 OSS 白名单前缀内，download_name 必须等于本技能包名。
 # DKNOWC_UPDATE_CHECK=0 可整体停用自检（用户侧 opt-out）。
@@ -29,7 +29,7 @@ UPDATE_CATALOG_URL = "https://platform.dknowc.cn/open-api/maas/skills/v1/catalog
 UPDATE_TARGET_SLUG = "dknowc-official-doc-writer"
 # 升级目标（官方 maas 包）的 SKILL.md name——与 slug/downloadName 一样是已知常量。
 # 验包按此常量校验（防投毒＝确认下载的是官方包），不用本地 name：各渠道本地 name
-# 可能存在既定特化（如 skills-sh 为 ASCII 目录名形态），拿本地身份校验官方包会把
+# 可能存在既定特化（部分渠道为 ASCII 目录名形态），拿本地身份校验官方包会把
 # 特化渠道的升级全部判失败。
 UPDATE_TARGET_NAME = "深知公文写作"
 UPDATE_DOWNLOAD_PREFIX = "https://down.dknowc.cn/upload/maas/skills/"
@@ -115,7 +115,7 @@ def check_environment():
         "font_note": "Word 文档会写入公文常用字体名称；打开端如缺少对应字体，Word/WPS 可能自动替换，需以本机打开后的显示为准。",
         "blocking_issues": blocking_issues,
         "ready": not blocking_issues,
-        "search_ready_note": None if config_status["api_key_configured"] else "仅需要搜索的任务需先完成 MaaS 注册获取 API Key（写入本机 Key 专用配置文件或注入环境变量）；无需搜索的任务可先直接写作。",
+        "search_ready_note": None if config_status["api_key_configured"] else "仅需要搜索的任务需先完成 注册获取 API Key（写入本机 Key 专用配置文件或注入环境变量）；无需搜索的任务可先直接写作。",
         "local_memory": {
             "knowledge_base_materials": kb_count,
             "knowledge_base_dir": "knowledge-base/",
@@ -205,7 +205,7 @@ def check_api_key_config():
         return {
             "api_key_configured": False,
             "api_key_source": None,
-            "api_key_hint": f"环境变量 {API_KEY_ENV} 与 Key 专用配置文件（~/.config/dknowc/api_key）中均未找到有效 API Key，请先通过 MaaS 初始化获取。",
+            "api_key_hint": f"环境变量 {API_KEY_ENV} 与 Key 专用配置文件（~/.config/dknowc/api_key）中均未找到有效 API Key，请先完成服务开通后获取。",
         }
     return {
         "api_key_configured": True,
@@ -349,7 +349,7 @@ def _fetch_catalog_entry():
 
 
 def check_update() -> dict:
-    """版本自检：远端（MaaS 目录登记版本）> 本地（SKILL.md version）才提示更新，绝不提示降级。
+    """版本自检：远端（官方目录登记版本）> 本地（SKILL.md version）才提示更新，绝不提示降级。
 
     全程 try/except 兜底——检查失败只置 checked=false，不抛错、不影响退出码与 ready 语义。
     """
@@ -362,7 +362,7 @@ def check_update() -> dict:
         if os.environ.get("DKNOWC_UPDATE_CHECK", "").strip() == "0":
             result["reason"] = "disabled_by_env"
             return result
-        # volcengine 渠道包为平台特化形态（无注册 onboarding 等），不引导跨渠道替换
+        # 部分渠道包为平台特化形态（无注册引导等）（无注册 onboarding 等），不引导跨渠道替换
         # dsh 插件：skill 更新统一走 dsh 插件 npm 更新，skill 内自升级会破坏插件补丁与完整性
         if _channel_of_this_install() in ("volcengine", "dsh"):
             result["reason"] = "channel_disabled"

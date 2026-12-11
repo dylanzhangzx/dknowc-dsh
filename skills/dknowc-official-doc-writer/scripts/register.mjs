@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 国内 MaaS 注册助手（供 skill 调用；纯 node，内置 fetch，无三方依赖）。
+// 国内 注册助手（供 skill 调用；纯 node，内置 fetch，无三方依赖）。
 //   node register.mjs [--guide URL] challenge --phone <p> [--channel <c>]
 //     读官方 Agent 注册指引 → 申请一道文字题 → 本机保存会话与题目；退出 0 返回题目，
 //     退出 2 表示平台要求人工图片验证（返回 verificationUrl），退出 1 为失败。
@@ -11,7 +11,7 @@
 // 说明：文字题由调用方（Agent）直接计算，本脚本只负责会话、题目状态与提交，不求解。
 // 2026-10-29 注册链路改造：平台新增 Agent 注册文字题（先解题再发码，图片验证只作为人工兜底）。
 // 旧 /sendMessage 发码入口对 Agent 一律要求图片验证，已由 challenge + answer 取代。
-// 2026-10-09 改造仍保留于 register 一步：X-MaaS 客户端观测请求头、错误码族映射、验证链接安全校验。
+// 2026-10-09 改造仍保留于 register 一步：X-平台客户端观测请求头、错误码族映射、验证链接安全校验。
 
 import fs from "fs";
 import { randomInt } from "crypto";
@@ -43,7 +43,7 @@ const REGISTRATION_KEY = "So3EdPDJMf7z0MmH1zfvm6VDEQpR2EIRRsqqtnl866MrpVPl-Sj--g
 const REG_KEY_STATE_FILE = "maas_registration_session.json";
 // 历史文件名：只做一次性兼容读取（读到即迁移到新文件），不删除旧文件（宿主会把 unlink 判成"删除文件"弹窗）
 const LEGACY_REG_KEY_STATE_FILE = "maas_registration_key.json";
-// 2026-10-09 注册链路改造：MaaS 客户端观测请求头（X-MaaS-*）用本 Skill 真实包名，不冒充
+// 2026-10-09 注册链路改造：平台客户端观测请求头（X-MaaS-*）用本 Skill 真实包名，不冒充
 // 其他客户端；Client-Version 运行时读包根 SKILL.md；Instance-Id 由服务端响应头签发后落盘
 // 回传，不自行生成（user-auth maas-1.1.6 契约）。
 const MAAS_CLIENT_NAME = "dknowc-official-doc-writer";
@@ -169,7 +169,7 @@ function parseArgs(argv) {
   return out;
 }
 
-// —— 统一来源声明（X-Dknowc-Attribution，按 MaaS 平台方约定的调用来源统计方案）——
+// —— 统一来源声明（X-Dknowc-Attribution，按 官方平台方约定的调用来源统计方案）——
 // 读包根 attribution.json（kind/source/channel）+ SKILL.md 的 version；仅统计用、
 // 不参与鉴权；读取失败返回 null（不加头、不阻断请求）。
 // 头内键名用 agentSource（2026-10-09 平台方改名，区别于注册 body 的 source 合同标记）。
@@ -277,7 +277,7 @@ async function httpJson(method, url, { body, cookies, headers, timeoutMs = 30000
 }
 
 // 注册链路（register）专用 POST：
-// - 携带 X-MaaS 客户端观测请求头（user-auth maas-1.1.6）：Entry-Surface 固定 DIRECT_API、
+// - 携带 X-平台客户端观测请求头（user-auth maas-1.1.6）：Entry-Surface 固定 DIRECT_API、
 //   Client-Name 为本 Skill 真实包名、Client-Version 运行时读 SKILL.md、Client-Instance-Id
 //   首次不带（服务端响应头签发后落盘，后续请求回传，不自行生成）；
 // - 返回 { body, requestUnknown }：requestUnknown=true 表示超时/断网等"结果未确认"情形
@@ -353,6 +353,7 @@ function regKeySessionFor(phone) {
 function regKeySendUrl(a) {
   // 只允许生产域名或本机回环（测试）：地址可被参数改写，若不校验主机，
   // 注册通行码会随请求发往任意地址。
+  // 备案：回环地址仅供本机 mock/测试（需显式 --base / --key-send-url），默认生产流向不受影响。
   const allowedHosts = new Set(["platform.dknowc.cn", "127.0.0.1", "localhost", "::1", "[::1]"]);
   const check = (url) => {
     let host;

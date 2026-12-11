@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 国内 MaaS 注册助手（纯 node，内置 fetch，无三方依赖）。
+// 国内 注册助手（纯 node，内置 fetch，无三方依赖）。
 //   敏感参数（手机号/验证码）可改用 --phone-file <路径> / --vcode-file <路径> 或环境变量
 //   DKNOWC_PHONE / DKNOWC_VCODE 传入，避免明文进 argv；优先级 --x > --x-file > 环境变量。
 //   node register_key.mjs [--guide URL] challenge --phone <p> [--channel <c>]
@@ -15,7 +15,7 @@
 // 说明：文字题由调用方（Agent）直接计算，本脚本只负责会话、题目状态与提交，不求解。
 // 2026-10-29 注册链路改造：平台新增 Agent 注册文字题（先解题再发码，图片验证只作为人工兜底）。
 // 旧 /sendMessage 发码入口对 Agent 一律要求图片验证，已由 challenge + answer 取代。
-// 2026-10-09 改造仍保留于 register 一步：X-MaaS 客户端观测请求头、错误码族映射、验证链接安全校验。
+// 2026-10-09 改造仍保留于 register 一步：X-平台客户端观测请求头、错误码族映射、验证链接安全校验。
 
 import fs from "fs";
 import os from "os";
@@ -37,7 +37,7 @@ const DEFAULT_CHANNEL = "46A3BA1D-3E1A-4E8C-BD50-A6DCBEE1DB05";
 // 字段：统计声明头的键名为 agentSource（2026-10-09 平台方确认改名，避免与 body 的
 // source 混淆），值仍读 attribution.json 的 dknowc-tax-assistant，不受本值影响。
 const DEFAULT_SOURCE = "agent";
-// 2026-10-09 注册链路改造：MaaS 客户端观测请求头（X-MaaS-*）用本 Skill 真实包名，不冒充
+// 2026-10-09 注册链路改造：平台客户端观测请求头（X-MaaS-*）用本 Skill 真实包名，不冒充
 // 其他客户端；Client-Version 运行时读包根 SKILL.md；Instance-Id 由服务端响应头签发后落盘
 // 回传，不自行生成（user-auth maas-1.1.6 契约）。
 const MAAS_CLIENT_NAME = "dknowc-tax-assistant";
@@ -237,7 +237,7 @@ function readSecretArg(a, name, envName) {
   return env ? String(env).trim() : "";
 }
 
-// —— 统一来源声明（X-Dknowc-Attribution，按 MaaS 平台方约定的调用来源统计方案）——
+// —— 统一来源声明（X-Dknowc-Attribution，按 官方平台方约定的调用来源统计方案）——
 // 读包根 attribution.json（kind/source/channel）+ SKILL.md 的 version；仅统计用、
 // 不参与鉴权；读取失败返回 null（不加头、不阻断请求）。
 // 头内键名用 agentSource（2026-10-09 平台方改名，区别于注册 body 的 source 合同标记）。
@@ -344,7 +344,7 @@ async function httpJson(method, url, { body, cookies, headers, timeoutMs = 30000
 }
 
 // 注册链路（register）专用 POST：
-// - 携带 X-MaaS 客户端观测请求头（user-auth maas-1.1.6）：Entry-Surface 固定 DIRECT_API、
+// - 携带 X-平台客户端观测请求头（user-auth maas-1.1.6）：Entry-Surface 固定 DIRECT_API、
 //   Client-Name 为本 Skill 真实包名、Client-Version 运行时读 SKILL.md、Client-Instance-Id
 //   首次不带（服务端响应头签发后落盘，后续请求回传，不自行生成）；
 // - 返回 { body, requestUnknown }：requestUnknown=true 表示超时/断网等"结果未确认"情形
@@ -369,6 +369,7 @@ async function post(url, payload, { cookies } = {}) {
 // 通行码通道地址：生产固定地址；显式传 --base（本机 mock/测试）时随 base 派生。
 // 地址可被参数改写，必须校验主机，否则注册通行码会随请求发往任意地址。
 function regKeySendUrl(a) {
+  // 备案：回环地址仅供本机 mock/测试（需显式 --base / --key-send-url），默认生产流向不受影响。
   const allowedHosts = new Set(["platform.dknowc.cn", "127.0.0.1", "localhost", "::1", "[::1]"]);
   const check = (url) => {
     let host = "";
@@ -601,7 +602,7 @@ async function main() {
     if (!apiKey.startsWith("sk-") || apiKey.length < 20) {
       console.log(JSON.stringify({
         status: false,
-        msg: "密钥格式不符（应为 sk- 开头的 MaaS API Key），请确认调用的是 create_api_key 的返回值",
+        msg: "密钥格式不符（应为 sk- 开头的访问密钥），请确认调用的是 create_api_key 的返回值",
       }));
       process.exit(1);
     }

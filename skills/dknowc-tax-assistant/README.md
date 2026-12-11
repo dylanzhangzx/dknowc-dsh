@@ -51,4 +51,4 @@ reference/               retrieval-v2（检索前必读）/ retrieval-policy / t
 
 ## 测试证据
 
-测试记录与原始证据由维护仓库保存（不入 skill 包）：最小验证记录、12 题 A/B 测试报告、WorkBuddy 10 题实测记录与 74 份原始检索 JSON。
+测试记录与原始证据由维护仓库保存（不入 skill 包）：最小验证记录、12 题 A/B 测试报告、10 题实测记录与 74 份原始检索 JSON。

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """深知可信PPT初始化与环境检查。
 
-版本自检（引导式升级）：匿名查询 MaaS 技能目录公开接口，与本技能 SKILL.md 版本比较，
+版本自检（引导式升级）：匿名查询 官方目录公开接口，与本技能 SKILL.md 版本比较，
 仅远端版本更高时提示（不提示降级）。结果带 24h 本地缓存、3s 超时静默失败，
 任何失败都不阻断初始化、不影响退出语义；升级动作由 Agent 在用户明确同意后执行（见 SKILL.md）。
 
@@ -32,7 +32,7 @@ from pathlib import Path
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 API_KEY_ENV = "DKNOWC_API_KEY"
 
-# 版本自检：MaaS 技能中心公开目录接口（与平台技能中心页面同源，免认证、不扣积分）。
+# 版本自检：官方目录公开接口接口（与平台技能中心页面同源，免认证、不扣积分）。
 # 目录与下载地址均为固定常量（不接受环境变量覆写，防止更新源被替换）；
 # download_url 必须落在官方 OSS 白名单前缀内，download_name 必须等于本技能 slug 包名。
 # DKNOWC_UPDATE_CHECK=0 可整体停用自检（用户侧 opt-out）。
@@ -265,7 +265,7 @@ def _fetch_catalog_entry():
 
 
 def check_update() -> dict:
-    """版本自检：远端（MaaS 目录登记版本）> 本地（SKILL.md version）才提示更新，绝不提示降级。
+    """版本自检：远端（官方目录登记版本）> 本地（SKILL.md version）才提示更新，绝不提示降级。
 
     全程 try/except 兜底——检查失败只置 checked=false，不抛错、不影响退出码与 ready 语义。
     """
@@ -278,7 +278,7 @@ def check_update() -> dict:
         if os.environ.get("DKNOWC_UPDATE_CHECK", "").strip() == "0":
             result["reason"] = "disabled_by_env"
             return result
-        # volcengine 渠道包为平台特化形态（无注册 onboarding 等），不引导跨渠道替换
+        # 部分渠道包为平台特化形态（无注册引导等）（无注册 onboarding 等），不引导跨渠道替换
         # dsh 插件：skill 更新统一走 dsh 插件 npm 更新，skill 内自升级会破坏插件补丁与完整性
         if _channel_of_this_install() in ("volcengine", "dsh"):
             result["reason"] = "channel_disabled"

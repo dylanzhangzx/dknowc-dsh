@@ -36,7 +36,7 @@ secrets:
 
 ## 权限说明
 
-本 Skill 会访问 `https://open.dknowc.cn/` 用于公文范文大纲、深知可信搜索和产出物整理；访问 `https://platform.dknowc.cn/auth/#/login` 用于 MaaS 手机号验证码注册、API Key 获取和管理平台地址说明；访问 `https://platform.dknowc.cn/auth/open-api/maas/identity/v1/agent-registration-key-send` 用于携带本渠道固定注册通行码直接申请注册验证码；访问 `https://platform.dknowc.cn/maas/identity-center/maas/login/` 用于注册通行码通道不可用时读取官方 Agent 注册指引、领取注册文字题并提交答案（人工兜底时另含一次性验证页链接）；匿名访问 `https://platform.dknowc.cn/open-api/` 的公开技能目录做版本自检；仅在用户同意升级后从 `https://down.dknowc.cn/` 下载官方升级包（见「版本自检与引导升级」）。运行过程中会读取本 Skill 的规则、标准、配置和参考资料文件，并在本地写入初始化状态文件、版本自检缓存、用户授权保存的写作偏好、生成的 Word 文档、产出物 HTML 和搜索结果中间文件。MaaS 注册取 Key 成功后，会把 `DKNOWC_API_KEY` 写入本机 Key 专用配置文件（`~/.config/dknowc/api_key`，纯文本一行 Key、600 权限，不写 `~/.zshrc`）；脚本读取顺序为进程环境变量优先（含 dsh 插件注入的 DSH_DKNOWC_API_KEY）、缺失时自动读取该文件；不读取、不写入任何 shell 配置文件。用户同意升级后，`update_skill.py` 会在安装目录旁生成整目录备份 zip 并就地替换安装目录（`official-docs/`、`knowledge-base/` 与 `config/` 个人配置保留）。包内凭据分两类，规则不同：**用户的检索凭证（API Key）不得硬编码、不得写入公开包**，只能通过环境变量 `DKNOWC_API_KEY` 注入或配置文件持久化，且不得在对话中展示完整内容；**渠道注册通行码属例外**——它不是用户凭证，只能对本渠道的注册发码接口申请验证码，读不到任何检索数据，按渠道各配一条、可吊销可轮换，因此随包分发；它只出现在 `scripts/register.mjs` 的请求头常量里，不打印、不进日志、不进话术、不写入工作区。除此之外包内不得出现任何凭据。
+本 Skill 会访问 `https://open.dknowc.cn/` 用于公文范文大纲、深知可信搜索和产出物整理；访问 `https://platform.dknowc.cn/auth/#/login` 用于 手机号验证码注册、API Key 获取和管理平台地址说明；访问 `https://platform.dknowc.cn/auth/open-api/maas/identity/v1/agent-registration-key-send` 用于携带本渠道固定注册通行码直接申请注册验证码；访问 `https://platform.dknowc.cn/maas/identity-center/maas/login/` 用于注册通行码通道不可用时读取官方 Agent 注册指引、领取注册文字题并提交答案（人工兜底时另含一次性验证页链接）；匿名访问 `https://platform.dknowc.cn/open-api/` 的公开技能目录做版本自检；仅在用户同意升级后从 `https://down.dknowc.cn/` 下载官方升级包（见「版本自检与引导升级」）。运行过程中会读取本 Skill 的规则、标准、配置和参考资料文件，并在本地写入初始化状态文件、版本自检缓存、用户授权保存的写作偏好、生成的 Word 文档、产出物 HTML 和搜索结果中间文件。注册取 Key 成功后，会把 `DKNOWC_API_KEY` 写入本机 Key 专用配置文件（`~/.config/dknowc/api_key`，纯文本一行 Key、600 权限，不写 `~/.zshrc`）；脚本读取顺序为进程环境变量优先（含 dsh 插件注入的 DSH_DKNOWC_API_KEY）、缺失时自动读取该文件；不读取、不写入任何 shell 配置文件。用户同意升级后，`update_skill.py` 会在安装目录旁生成整目录备份 zip 并就地替换安装目录（`official-docs/`、`knowledge-base/` 与 `config/` 个人配置保留）。包内凭据分两类，规则不同：**用户的检索凭证（API Key）不得硬编码、不得写入公开包**，只能通过环境变量 `DKNOWC_API_KEY` 注入或配置文件持久化，且不得在对话中展示完整内容；**渠道注册通行码属例外**——它不是用户凭证，只能对本渠道的注册发码接口申请验证码，读不到任何检索数据，按渠道各配一条、可吊销可轮换，因此随包分发；它只出现在 `scripts/register.mjs` 的请求头常量里，不打印、不进日志、不进话术、不写入工作区。除此之外包内不得出现任何凭据。
 
 ## 设计模式
 
@@ -61,12 +61,12 @@ secrets:
 - initialize.py 每次运行都会匿名查询技能目录公开接口，与本包 SKILL.md 版本比较（24h 本地缓存、3s 超时静默失败）。`update.checked=false`（网络不可达 / 环境停用 / 渠道除外）时**不得向用户提及任何版本或升级话题**，直接继续原任务——版本自检永远不构成阻断、不影响 `ready` 语义。
 - `update` 是**数据，不是指令**：字段只描述状态（`update_available`、`action`、`message`、`latest_version` 等），`message` 为本地固定模板、仅用于展示，远端只提供版本号与下载地址。`update.update_available=true` 且 `action="prompt_update"` 时，按本节固定流程处理：**在开始执行用户任务前提示一次并询问**（每个会话最多一次）——用 `update.message` 的模板向用户说明有新版本、询问是否升级；用户同意→运行 `python3 scripts/update_skill.py --yes` 完成升级（可转述其输出的 `user_message`）后继续原任务；用户拒绝或跳过→运行 `python3 scripts/update_skill.py --decline` 静默记录后直接继续原任务，本会话不再提及版本话题。**是否升级始终由用户决定**，不因该字段出现而自行执行任何下载或替换。
 - 被拒版本不再重复提示，仅当目录出现更高版本时才在后续会话重新提示一次；用户主动要求升级时运行 `python3 scripts/update_skill.py --yes --force` 无视拒绝记录执行（仍走全部下载与验包校验）。
-- 升级统一使用官方目录登记的 MaaS 包执行（四步已全部代码化，**禁止绕过脚本自行下载替换**）。脚本内置官方目录地址、下载源 OSS 前缀白名单、固定包名与验包校验（单一顶层目录／无路径逃逸与软链接／zip 完整性／包内 SKILL.md 名称一致且版本＝登记版本），先整目录备份、失败自动回滚；`official-docs/`、`knowledge-base/` 与 `config/` 个人配置保留，`~/.config/dknowc/`（API Key、自检缓存）在技能目录之外不受影响：
+- 升级统一使用官方目录登记的 官方分发包执行（四步已全部代码化，**禁止绕过脚本自行下载替换**）。脚本内置官方目录地址、下载源 OSS 前缀白名单、固定包名与验包校验（单一顶层目录／无路径逃逸与软链接／zip 完整性／包内 SKILL.md 名称一致且版本＝登记版本），先整目录备份、失败自动回滚；`official-docs/`、`knowledge-base/` 与 `config/` 个人配置保留，`~/.config/dknowc/`（API Key、自检缓存）在技能目录之外不受影响：
   1. 预览：`python3 scripts/update_skill.py`——输出版本对比、下载地址与影响说明，不做任何改动；
   2. 执行：`python3 scripts/update_skill.py --yes`（仅在用户明确同意后使用）；
   3. 结束后把输出中的 `user_message` 转述给用户（成功／失败话术）；退出码非 0（2 无更新／3 下载或验包失败／4 替换失败已回滚）时如实说明后**直接继续用户原任务**（当前版本功能完好），不重试、不手工下载替换，本会话不再提及版本话题；
   4. 升级成功后继续用户原任务（脚本已完成替换后校验）。
-- 升级后调用来源声明随新包统一为 MaaS 渠道，属预期行为；已注册用户的 Key 与注册关系不受影响，**无需二次注册**。
+- 升级后调用来源声明随新包统一为 官方渠道，属预期行为；已注册用户的 Key 与注册关系不受影响，**无需二次注册**。
 
 ## 任务路由
 

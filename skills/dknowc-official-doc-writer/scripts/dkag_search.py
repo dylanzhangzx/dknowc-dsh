@@ -636,7 +636,7 @@ def dkag_search(
         return {
             "error": True,
             "quota_exhausted": quota_exhausted,
-            "message": ("深知搜索积分已用尽，请到 MaaS 管理平台实名认证再领积分或充值后重试"
+            "message": ("深知搜索积分已用尽，请到 官方管理平台实名认证再领积分或充值后重试"
                         if quota_exhausted else
                         "请求失败：网络连接、代理或接口返回异常，请检查运行环境和 API Key"),
             "user_message": user_message_for_error(status_code=status_code, quota_exhausted=quota_exhausted),

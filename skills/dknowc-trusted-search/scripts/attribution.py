@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """统一来源声明：构造 `X-Dknowc-Attribution` 请求头值。
 
-依据 MaaS 平台调用来源统计方案（2026-09-14；2026-10-09 头内键名由 source 改为
+依据 官方平台调用来源统计方案（2026-09-14；2026-10-09 头内键名由 source 改为
 agentSource——平台方改名，区别于注册 body 的 source 合同标记，值不变）：
 
 - 声明格式（单行纯 ASCII）：`kind=skill;agentSource=dknowc-trusted-search;version=1.8.2;channel=dsh`
@@ -10,7 +10,7 @@ agentSource——平台方改名，区别于注册 body 的 source 合同标记�
 - 声明为调用方自报，**仅用于统计、不参与鉴权、不作安全凭证**；
   读取失败时返回 None，调用方不加该头、**不阻断请求**（服务端归"未声明"桶）。
 
-使用方（本包内所有向深知 MaaS 发请求的脚本）：
+使用方（本包内所有向深知平台发请求的脚本）：
     from attribution import build_attribution_header, ATTRIBUTION_HEADER
     attr = build_attribution_header()
     if attr:

@@ -21,7 +21,7 @@ dknowc-ppt-assistant/
 ├── references/                  # 初始化与Key管理 / SVG契约 / 风格预设 / 内容包规范 / 素材规则 / 开通话术库 / 上游示例
 ├── scripts/
 │   ├── initialize.py            # 环境与 Key 检查
-│   ├── register_key.mjs         # MaaS 注册取 Key / save-key（MCP 授权路径落盘）
+│   ├── register_key.mjs         # 注册取 Key / save-key（MCP 授权路径落盘）
 │   ├── attribution.py           # 来源声明头构造（X-Dknowc-Attribution）
 │   ├── trusted_search.py        # 深知可信搜索（内容层，未连接 MCP 时）
 │   ├── mcp_convert.py           # MCP trusted_search 返回 → REST 形态转换
@@ -49,7 +49,7 @@ dknowc-ppt-assistant/
 
 依赖缺失时 `scripts/initialize.py` 会给出提示并区分「阻断」与「可选」——python3 缺失阻断全部；编译依赖缺失只影响导出（可用 uv 隔离补齐）。
 
-素材检索需要环境变量 `DKNOWC_API_KEY`（通过 `scripts/register_key.mjs` 或 MaaS 平台 `https://platform.dknowc.cn/` 获取）；用户只要排版、材料齐全时无需 Key。
+素材检索需要环境变量 `DKNOWC_API_KEY`（通过 `scripts/register_key.mjs` 或 官方平台 `https://platform.dknowc.cn/` 获取）；用户只要排版、材料齐全时无需 Key。
 
 ## 快速使用
 

@@ -32,7 +32,7 @@ SEARCH_RESULTS_DIR = WS_ROOT / "official-docs" / "search-results"
 
 def load_renderer():
     # dsh：渲染内核抽离到插件内兄弟 skill「溯源核验报告生成器」（dk-trace-report）；
-    # 母版同目录形态下兄弟不存在，回退本目录文件、行为不变。
+    # 上游单 skill 形态下兄弟不存在，回退本目录文件、行为不变。
     path = Path(__file__).resolve().parent.parent.parent / "dk-trace-report" / "scripts" / "render_trace_html.py"
     if not path.exists():
         path = Path(__file__).with_name("render_trace_html.py")
@@ -71,7 +71,7 @@ def discover_merged_data(trace: dict) -> dict | None:
         return None
     try:
         _mp = Path(raw).expanduser()
-        # dsh：装配时记录的相对路径以会话工作区（WS_ROOT）为基准；绝对路径与母版行为不变。
+        # dsh：装配时记录的相对路径以会话工作区（WS_ROOT）为基准；绝对路径行为不变。
         if not _mp.is_absolute():
             _mp = WS_ROOT / _mp
         path = _mp.resolve()

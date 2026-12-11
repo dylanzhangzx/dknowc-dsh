@@ -7,7 +7,7 @@ API Key 读取：优先进程环境变量 DKNOWC_API_KEY，缺失时从本机专
 注册脚本 register_key.mjs 注册成功后自动把 Key 写入专用配置文件（不写入、不改写任何 shell 配置文件），
 本检查直读该文件，无需重启宿主。不读取、不写入本地 config.ini 中的 Key。
 
-版本自检（引导式升级）：匿名查询 MaaS 技能目录公开接口，与本技能 SKILL.md 版本比较，
+版本自检（引导式升级）：匿名查询 官方目录公开接口，与本技能 SKILL.md 版本比较，
 仅远端版本更高时提示（不提示降级）。结果带 24h 本地缓存、3s 超时静默失败，
 任何失败都不阻断初始化、不影响退出语义；升级动作由 Agent 在用户明确同意后执行（见 SKILL.md）。
 """
@@ -35,7 +35,7 @@ KEY_PROBE_URL = "https://open.dknowc.cn/v1/guard"
 KEY_PROBE_INPUT = "请帮我整理一份会议纪要。"
 KEY_PROBE_TIMEOUT = 8
 
-# 版本自检：MaaS 技能中心公开目录接口（与平台技能中心页面同源，免认证、不扣积分）。
+# 版本自检：官方目录公开接口接口（与平台技能中心页面同源，免认证、不扣积分）。
 # 目录与下载地址均为固定常量（不接受环境变量覆写，防止更新源被替换）；
 # download_url 必须落在官方 OSS 白名单前缀内，download_name 必须等于本技能 slug 包名。
 # DKNOWC_UPDATE_CHECK=0 可整体停用自检（用户侧 opt-out）。
@@ -43,7 +43,7 @@ UPDATE_CATALOG_URL = "https://platform.dknowc.cn/open-api/maas/skills/v1/catalog
 UPDATE_TARGET_SLUG = "dknowc-trusted-search-maas"
 # 升级目标（官方 maas 包）的 SKILL.md name——与 slug/downloadName 一样是已知常量。
 # 验包按此常量校验（防投毒＝确认下载的是官方包），不用本地 name：各渠道本地 name
-# 可能存在既定特化（如 skills-sh 为 ASCII 目录名形态），拿本地身份校验官方包会把
+# 可能存在既定特化（部分渠道为 ASCII 目录名形态），拿本地身份校验官方包会把
 # 特化渠道的升级全部判失败。
 UPDATE_TARGET_NAME = "深知可信搜索（法律、政策、标准）"
 UPDATE_DOWNLOAD_PREFIX = "https://down.dknowc.cn/upload/maas/skills/"
@@ -213,7 +213,7 @@ def check_api_key_config():
         "api_key_check": "format-only（未配置 Key，未发起真实校验）",
         "api_key_env": API_KEY_ENV,
         "api_key_source": None,
-        "api_key_hint": f"本 Skill 需要通过 {API_KEY_ENV} 连接深知可信智能服务以获取可信内容。当前未检测到可用 Key，请先注册或登录深知智能 MaaS 账号并获取 API Key。",
+        "api_key_hint": f"本 Skill 需要通过 {API_KEY_ENV} 连接深知可信智能服务以获取可信内容。当前未检测到可用 Key，请先注册或登录深知账号并获取 API Key。",
         "search_ready": False,
         "search_note": f"当前缺少 {API_KEY_ENV}，暂时不能查询政策法规、办事流程、标准依据和可信溯源内容。",
     }
@@ -274,7 +274,7 @@ def _read_update_cache():
 def _write_cache_text(text: str) -> None:
     """直接覆盖写缓存（1.8.2 整改）。
 
-    原先用「临时文件 + os.replace」：宿主（WorkBuddy）会把 rename 的源文件判成
+    原先用「临时文件 + os.replace」：部分宿主会把 rename 的源文件判成
     "删除文件"并弹确认框——初始化是每次调用 skill 的第一步，用户每次都会看到
     "删除 update_check.json.tmp 需要确认"，误以为 skill 在删东西，影响判断。
     缓存只有版本号/下载地址/拒绝版本，损坏时读取端（_read_update_cache）已按
@@ -342,7 +342,7 @@ def _fetch_catalog_entry():
 
 
 def check_update() -> dict:
-    """版本自检：远端（MaaS 目录登记版本）> 本地（SKILL.md version）才提示更新，绝不提示降级。
+    """版本自检：远端（官方目录登记版本）> 本地（SKILL.md version）才提示更新，绝不提示降级。
 
     全程 try/except 兜底——检查失败只置 checked=false，不抛错、不影响退出码与 ready 语义。
     """
@@ -355,7 +355,7 @@ def check_update() -> dict:
         if os.environ.get("DKNOWC_UPDATE_CHECK", "").strip() == "0":
             result["reason"] = "disabled_by_env"
             return result
-        # volcengine 渠道包为平台特化形态（无注册 onboarding 等），不引导跨渠道替换
+        # 部分渠道包为平台特化形态（无注册引导等）（无注册 onboarding 等），不引导跨渠道替换
         # dsh 插件：skill 更新统一走 dsh 插件 npm 更新，skill 内自升级会破坏插件补丁与完整性
         if _channel_of_this_install() in ("volcengine", "dsh"):
             result["reason"] = "channel_disabled"

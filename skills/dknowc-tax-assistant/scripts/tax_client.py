@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """深知税务助手 · 接口客户端。
 
-覆盖税务场景需要的 MaaS 接口（对外一律用产品名，不用内部代号）：
+覆盖税务场景需要的 平台接口（对外一律用产品名，不用内部代号）：
 - 可信搜索接口 V2   /dependable/v2/search          主路：条款级语义召回
 - 政策条件筛选      /policy-data/v1/policies/filter
 - 政策正文          /policy-data/v1/policy-contents/get

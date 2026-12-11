@@ -93,7 +93,7 @@ def check_api_key_config():
         **base,
         "api_key_configured": False,
         "api_key_source": None,
-        "api_key_hint": f"本 Skill 需要通过 {API_KEY_ENV} 连接深知可信智能服务以获取可信内容。当前未检测到可用 Key，请先注册或登录深知智能 MaaS 账号并获取 API Key。",
+        "api_key_hint": f"本 Skill 需要通过 {API_KEY_ENV} 连接深知可信智能服务以获取可信内容。当前未检测到可用 Key，请先注册或登录深知账号并获取 API Key。",
         "search_ready": False,
         "search_note": f"当前缺少 {API_KEY_ENV}，暂时不能查询法律法规、司法解释、政策依据和可信溯源内容。",
     }

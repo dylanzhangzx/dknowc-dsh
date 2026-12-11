@@ -114,7 +114,7 @@ def check_api_key_config():
         "api_key_check": "format-only（未配置 Key，未发起真实校验）",
         "api_key_env": API_KEY_ENV,
         "api_key_source": None,
-        "api_key_hint": f"本 Skill 需要通过 {API_KEY_ENV} 连接深知可信智能服务以获取可信内容。当前未检测到可用 Key，请先注册或登录深知智能 MaaS 账号并获取 API Key。",
+        "api_key_hint": f"本 Skill 需要通过 {API_KEY_ENV} 连接深知可信智能服务以获取可信内容。当前未检测到可用 Key，请先注册或登录深知账号并获取 API Key。",
         "search_ready": False,
         "search_note": f"当前缺少 {API_KEY_ENV}，暂时不能查询税收政策、优惠条件、申报期限和可信溯源内容。",
     }

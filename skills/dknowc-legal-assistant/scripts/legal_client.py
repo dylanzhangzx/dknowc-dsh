@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """深知法律助手 · 接口客户端。
 
-覆盖法律场景需要的 MaaS 接口：
+覆盖法律场景需要的检索接口：
 - 001 政策条件筛选  /policy-data/v1/policies/filter
 - 002 政策正文查询  /policy-data/v1/policy-contents/get
 - 003 政策历次版本  /policy-data/v1/policy-versions/query

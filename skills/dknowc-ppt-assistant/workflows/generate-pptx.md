@@ -139,7 +139,7 @@ dknowc-projects/<项目名>/            # 项目名用主题短名（拼音或�
 
 SVG 创作严格遵循 [`references/svg-authoring.md`](../references/svg-authoring.md)（元素契约、排版纪律、图表画法、禁止清单）与已确认风格预设。
 
-节奏：**P01 完成后即请用户确认首页**——宿主环境（WorkBuddy 等）或用户无法直接查看 SVG 时，用预览脚本生成 HTML 预览页并复制到宿主工作区，请用户在预览页确认：
+节奏：**P01 完成后即请用户确认首页**——宿主环境或用户无法直接查看 SVG 时，用预览脚本生成 HTML 预览页并复制到宿主工作区，请用户在预览页确认：
 
 ```bash
 python3 {skillDir}/scripts/preview_slide_html.py <项目名>

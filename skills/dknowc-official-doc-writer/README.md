@@ -1,6 +1,6 @@
 # 深知公文写作（dsh 版）
 
-这是深知公文写作的 dsh 分发版本。功能与该 Skill 完整功能一致，但不内置深知搜索 API Key。API Key 只对需要深知搜索的任务（查政策依据、数据支撑、案例参考、最新政策情况）是前置条件；不涉及搜索的简单通知、改写润色、只生成 Word 等任务可直接使用，不要求配置 Key。需要搜索时，由 Agent 通过 MaaS 注册接口完成手机号注册、验证码确认和 API Key 获取（默认走渠道注册通行码一次请求发码；通道不可用时回落文字题校验，必要时由手机号持有人完成一次页面验证），并写入本机 Key 专用配置文件（`~/.config/dknowc/api_key`）。
+这是深知公文写作的 dsh 分发版本。功能与该 Skill 完整功能一致，但不内置深知搜索 API Key。API Key 只对需要深知搜索的任务（查政策依据、数据支撑、案例参考、最新政策情况）是前置条件；不涉及搜索的简单通知、改写润色、只生成 Word 等任务可直接使用，不要求配置 Key。需要搜索时，由 Agent 通过 注册接口完成手机号注册、验证码确认和 API Key 获取（默认走渠道注册通行码一次请求发码；通道不可用时回落文字题校验，必要时由手机号持有人完成一次页面验证），并写入本机 Key 专用配置文件（`~/.config/dknowc/api_key`）。
 
 ## 能力范围
 
@@ -28,7 +28,7 @@ pip3 install python-docx requests
 
 标准公文字体不随 Skill 分发，字体也不作为初始化阻断项。Word 文档会写入公文常用字体名称；如打开端缺少对应字体，Word/WPS 可能自动替换，需以本机打开后的显示为准。
 
-还需要 Node.js 18+ 用于调用 MaaS 注册接口：
+还需要 Node.js 18+ 用于调用 注册接口：
 
 ```bash
 node --version
@@ -50,10 +50,9 @@ API Key 按需配置：
 dsh 版默认使用：
 
 - 接入点：深知可信搜索（注册接口不传数字 type 参数）。
-- dsh 专属渠道码 `46A3BA1D-3E1A-4E8C-BD50-A6DCBEE1DB05`。
 - 统一环境变量 `DKNOWC_API_KEY` 保存 API Key，由公文范文大纲接口和深知可信搜索接口共用。
 
-当任务需要搜索且当前环境变量 `DKNOWC_API_KEY` 未配置时，进入 MaaS 注册。
+当任务需要搜索且当前环境变量 `DKNOWC_API_KEY` 未配置时，进入 注册。
 
 第 1 步，申请验证码（只调用一次、不自动重试）：
 
@@ -91,7 +90,7 @@ node scripts/register.mjs answer --phone <手机号> --answer <整数答案>
 node scripts/register.mjs register --phone <手机号> --vcode <验证码> --organ 个人 --name 用户
 ```
 
-注册第二步会固定携带 `source="agent"`（注册接口的合同标记，服务端按它放行老用户直接返 Key），并使用 dsh 专属渠道码；调用来源统计走 `X-Dknowc-Attribution` 请求头（`agentSource=` 为本 Skill 标识），两者互不影响。手机号已注册时，默认查回该账号已有可用 API Key；手机号未注册时，按 MaaS 注册流程创建账号并获取 API Key；账号已建但密钥仍在准备时返回 `pending=true`（非错误，稍后同参数重试一次）。成功后，脚本会把 API Key 写入本机专用配置文件（`~/.config/dknowc/api_key`），并返回 `user_message`（含注册赠送 10 万积分与实名认证再送 10 万积分告知，Agent 必须转述）。主配置写入失败时，脚本自动改写入兜底凭据文件（`~/.config/dknowc/api_key.fallback`，600 权限），读取链自动兜底；**脚本不返回明文 Key**，按输出的 `envWriteInstruction` 处理，不得向用户展示完整 API Key，不得要求用户手动复制 Key。
+注册第二步会固定携带 `source="agent"`（注册接口的合同标记，服务端按它放行老用户直接返 Key），并使用本渠道标识；调用来源统计走 `X-Dknowc-Attribution` 请求头（`agentSource=` 为本 Skill 标识），两者互不影响。手机号已注册时，默认查回该账号已有可用 API Key；手机号未注册时，按 注册流程创建账号并获取 API Key；账号已建但密钥仍在准备时返回 `pending=true`（非错误，稍后同参数重试一次）。成功后，脚本会把 API Key 写入本机专用配置文件（`~/.config/dknowc/api_key`），并返回 `user_message`（含注册赠送 10 万积分与实名认证再送 10 万积分告知，Agent 必须转述）。主配置写入失败时，脚本自动改写入兜底凭据文件（`~/.config/dknowc/api_key.fallback`，600 权限），读取链自动兜底；**脚本不返回明文 Key**，按输出的 `envWriteInstruction` 处理，不得向用户展示完整 API Key，不得要求用户手动复制 Key。
 
 默认不重新生成 API Key。只有用户明确要求重新生成或新建 Key 时，才追加 `--new-key`：
 
@@ -99,7 +98,7 @@ node scripts/register.mjs register --phone <手机号> --vcode <验证码> --org
 node scripts/register.mjs register --phone <手机号> --vcode <验证码> --organ 个人 --name 用户 --new-key
 ```
 
-如自动注册链路失败，可按脚本 `user_message` 降级引导用户访问 MaaS 平台：
+如自动注册链路失败，可按脚本 `user_message` 降级引导用户访问 官方平台：
 
 ```text
 https://platform.dknowc.cn/auth/#/login
