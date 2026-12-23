@@ -13,6 +13,9 @@
 ### Added
 - 《dsh 渠道差异登记》（本渠道相对统一内容的差异）
 
+### 发布
+- 2026-12-23 · npm `dknowc-dsh@2.5.0`（latest）· tarball SHA-256 `bf3ccb8aaf36e529ebffe162540fa427ef3cf9289ea9a32252ab8304d01c37f1`（3,592,169 B / 394 文件）· shasum `2e18782b19aed0edf5580fbc12f85510865e88ab` · [GitHub Release](https://github.com/dylanzhangzx/dknowc-dsh/releases/tag/v2.5.0)
+
 ## [2.4.2] - 2026-12-11
 
 ### Changed
