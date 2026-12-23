@@ -16,7 +16,7 @@ legal_verify.json                 通用校验（地域/时间/来源等级/引�
 legal_answer.txt → HTML
 ```
 
-三个新脚本的 `--input/--profile/--answer` 读 skill 目录或会话 run 目录内文件；`--output` 只能写 `--run` 指定的会话 run 目录（或 `DKNOWC_RUN_DIR`）。**Skill 安装目录被直接拒绝**；不指定 run 目录时报错并给出用法，不落任何文件。
+三个新脚本的 `--input/--profile/--answer` 读 skill 目录或会话 run 目录内文件；`--output` 只能写 `--run` 指定的会话 run 目录（或 `DKNOWC_RUN_DIR`）。**输出不得写到 run 目录之外（含 Skill 安装目录）；绝对 --output 也必须落在 run 目录内**；不指定 run 目录时报错并给出用法，不落任何文件。
 
 ## 1. 问题画像
 

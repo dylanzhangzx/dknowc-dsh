@@ -40,7 +40,7 @@ const ERROR_RULES = [
     id: 'local-path',
     re: /\/Users\/[^/\s"'`]+|~\/\.zshrc|[A-Z]:\\\\Users\\\\/g,
     why: '本机绝对路径 / shell 配置文件路径',
-    allowLine: /(不读|不写|不改|禁止|不会|不触碰|不修改)[^\n]{0,20}(zshrc|shell)|安全声明/i,
+    allowLine: /(不读|不写|不改|禁止|不会|不触碰|不修改|不再)[^\n]{0,20}(zshrc|shell)|安全声明/i,
   },
   {
     id: 'upstream-wording',

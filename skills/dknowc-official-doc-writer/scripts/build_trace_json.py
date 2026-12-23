@@ -20,7 +20,7 @@
     结构: { "task": "...", "selected": [ {"type":"政策依据型","标题":"...","源网址":"..."}, ... ] }
     （selected 每篇至少含 type + 标题 或 源网址；标准字段会从合并产物自动映射）
   <正文文件>  = 写作正文 .md/.txt，含 [1][2] 角标
-  <合并产物>  = official-docs/search-results/merged_all.json（或等价 --clean 同构文件）
+  <合并产物>  = official-docs/search-results/merged_<任务>.json（或等价 --clean 同构文件；文件名须带任务标识）
 
 输出：
   溯源 JSON（与 check_materials.py / source_note_html.py 字段契约一致）
@@ -39,6 +39,7 @@ from typing import Optional
 from check_materials import check_mark_occurrence_binding, cmp_norm, mark_occurrences
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
+
 # 工作区根：dsh 场景通过环境变量 DKNWOC_WS_ROOT 指向会话工作区，未设置时回退到 cwd
 import os as _os
 _ws = _os.environ.get("DKNWOC_WS_ROOT")
@@ -48,7 +49,6 @@ if not _ws:
     _sid = _os.environ.get("DSH_SESSION_ID", "")
     _ws = str(Path(_os.getcwd()) / "dknowc-output" / (_sid[:8] if _sid else "_default"))
 WS_ROOT = Path(_ws).resolve()
-
 INPUT_DIR = WS_ROOT / "official-docs" / "input"
 
 # 合并产物文章字段（--clean 同构，deep_convert / merge 产物均含）
@@ -57,6 +57,8 @@ ART_URL_FIELDS = ("源网址", "原文链接", "sourceUrl", "source_url", "url")
 ART_PARAGRAPH_FIELDS = ("段落", "segments")
 ART_CONFIDENCE_FIELDS = ("发布日期可信度", "可信度", "date_confidence", "confidence")
 ART_SNAPSHOT_FIELDS = ("快照链接", "screenShotPath", "snapshot")
+# 1.0.7（2026-12-15）：真实文章 Id（稳定身份，供内核指纹在「无 URL」时兜底；A4）
+ART_ID_FIELDS = ("文章Id", "articleId", "article_id", "docId", "doc_id")
 
 # 素材清单 selected 条目的定位/类型字段
 SEL_TYPE_FIELDS = ("type", "素材类型", "类型")
@@ -66,7 +68,17 @@ SEL_URL_FIELDS = ("源网址", "source_url", "sourceUrl", "原文链接", "url")
 # "搜索目的"为空的篇目会退化成地域胶囊（避免大量篇目退化）；全部落空时归"其他检索"。
 SEL_SEARCH_KEY_FIELDS = ("search_key", "搜索条件", "deep_group")
 
-SELF_CHECK_ITEMS = ["事实有据", "结构完整", "无占位残留", "无AI味", "格式合规"]
+# 自检五项与内核 1.0.3 口径对齐：键名 → 显示名（与 config/trace_report.config.json 的
+# selfcheck.labels 一致）。1.0.2 时代这里写的是旧的五项中文名，1.0.3 起 selfcheck.labels
+# 由"深合并"改为"整体替换"，旧名会导致内核的四项必需键全部落空（exit 15）。
+SELF_CHECK_LABELS = {
+    "fact_basis": "事实有据",
+    "binding": "角标绑定",
+    "consistency": "答案一致",
+    "freshness": "时效确认",
+    "no_gap": "无未核验断言",
+}
+SELF_CHECK_ITEMS = list(SELF_CHECK_LABELS.values())
 
 
 def first_value(d: dict, keys: tuple) -> str:
@@ -108,6 +120,8 @@ def build_article_index(merged: dict) -> dict:
 def map_article_fields(art: dict) -> dict:
     """从合并产物文章映射溯源 JSON 标准字段。"""
     return {
+        # 1.0.7：透传检索返回的真实文章 Id（与下面 "id"＝角标序号并存，互不覆盖）
+        "文章Id": first_value(art, ART_ID_FIELDS),
         "material_name": first_value(art, ART_TITLE_FIELDS),
         "title": first_value(art, ART_TITLE_FIELDS),
         "source_url": first_value(art, ART_URL_FIELDS),
@@ -330,7 +344,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="从素材清单+正文+合并产物装配溯源 JSON")
     parser.add_argument("materials_list", nargs="?", help="素材清单 JSON（official-docs/input/materials_<任务>.json）")
     parser.add_argument("body_file", nargs="?", help="正文文件（带 [n] 角标）")
-    parser.add_argument("merged_json", nargs="?", help="合并产物 JSON（merged_all.json 或 --clean 同构）")
+    parser.add_argument("merged_json", nargs="?", help="合并产物 JSON（merged_<任务>.json 或 --clean 同构）")
     parser.add_argument("--title", default="", help="报告标题（用于溯源 JSON 的 title 字段）")
     parser.add_argument("--question", default="", help="用户原始问题全文（写入溯源 JSON 顶层 question；"
                                                       "溯源报告顶部展示完整原问题，供报告独立使用）")
@@ -407,7 +421,11 @@ def main() -> int:
         mat["title"] = mat.get("title") or first_value(item, SEL_TITLE_FIELDS)
         mat["source_url"] = mat.get("source_url") or first_value(item, SEL_URL_FIELDS)
         mat["type"] = first_value(item, SEL_TYPE_FIELDS) or "材料"
-        mat["id"] = n
+        mat["id"] = n  # 角标序号（报告内编号，供渲染定位）
+        # 1.0.7 A4：材料身份用真实 文章Id，不用序号；无 Id 时退回清单字段，最后才留空
+        mat["article_id"] = (mat.get("文章Id")
+                             or first_value(item, ART_ID_FIELDS)
+                             or "")
         # 摘录：优先清单内 excerpt/support，否则取文章首段
         excerpt = first_value(item, ("excerpt", "摘录", "支撑内容", "support"))
         if not excerpt and mat.get("段落"):
@@ -472,6 +490,7 @@ def main() -> int:
     # 硬约束：verdict=pass 时 evidence 必须含可回查要素（材料角标 [n]／条款号／文号／日期／
     # 文件名／GB 标准号任一），裸写「通过」或证据无要素会被渲染器按 evidence_missing 拦截；
     # fail 否决、pending 只表示待人工复核。骨架用空字符串占位（如实显示"未记录"）。
+    # 键用显示名（内核 normalize_self_check 两种写法都认），项集见 SELF_CHECK_LABELS。
     self_check = {k: "" for k in SELF_CHECK_ITEMS}
 
     trace = {

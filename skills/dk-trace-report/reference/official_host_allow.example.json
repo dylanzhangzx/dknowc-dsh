@@ -1,0 +1,25 @@
+{
+  "_readme": "官方信源白名单参考模板（1.0.5）。内核不预置任何值；本文件不生效，按需把条目拷进你自己的 trace_report.config.json。",
+  "_howto": "① official_host_allow 填「非 gov 但确属官方」的域名（gov 域名由内核自动识别，别填）；② official_org_allow 填机构名（用于标题/发布机构是官方机构名但链接非官方域名的场景）；③ 每条都要有依据，见 reference/official-sources-参考清单.md。",
+  "_caution": "下面 _reference_* 两个数组只是参考值，未内联生效；请把需要的条目复制到 official_host_allow / official_org_allow 后再用。全部条目状态为「待实测」，使用前按清单里的验证方法核实。",
+  "official_host_allow": [],
+  "official_org_allow": [],
+  "_reference_hosts_non_gov_cn": [
+    "cas.cn",
+    "cass.cn",
+    "chinalaw.org.cn",
+    "acftu.org",
+    "cicpa.org.cn",
+    "cctaa.cn",
+    "cnas.org.cn",
+    "cx.cnca.cn"
+  ],
+  "_reference_hosts_non_gov_hk": [
+    "mpfa.org.hk"
+  ],
+  "_reference_org_names": [
+    "国家统计局",
+    "统计处",
+    "積金局"
+  ]
+}

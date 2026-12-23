@@ -104,6 +104,19 @@ def _norm_date(value: str) -> str:
     return text
 
 
+CITY_SHORT_TO_FULL = {
+    "北京": "北京市", "上海": "上海市", "天津": "天津市", "重庆": "重庆市",
+    "深圳": "深圳市", "广州": "广州市", "杭州": "杭州市", "南京": "南京市",
+    "苏州": "苏州市", "成都": "成都市", "武汉": "武汉市", "西安": "西安市",
+    "长沙": "长沙市", "郑州": "郑州市", "青岛": "青岛市", "厦门": "厦门市",
+    "宁波": "宁波市", "合肥": "合肥市", "济南": "济南市", "福州": "福州市",
+    "昆明": "昆明市", "南昌": "南昌市", "沈阳": "沈阳市", "大连": "大连市",
+    "哈尔滨": "哈尔滨市", "长春": "长春市", "石家庄": "石家庄市", "太原": "太原市",
+    "南宁": "南宁市", "贵阳": "贵阳市", "兰州": "兰州市", "海口": "海口市",
+    "无锡": "无锡市", "佛山": "佛山市", "东莞": "东莞市", "珠海": "珠海市",
+}
+
+
 def _extract_jurisdiction(question: str, explicit: str = "") -> str:
     if explicit.strip():
         return explicit.strip()
@@ -118,7 +131,21 @@ def _extract_jurisdiction(question: str, explicit: str = "") -> str:
         locality = ""
     if province and locality:
         return province + locality
-    return province or locality
+    if province or locality:
+        return province or locality
+    # 2026-12-17 实测：问句只说「深圳」时 LOCALITY_RE 不命中，jurisdiction 为空 → 画像直接报错。
+    # 用 region_gate 的 34 项地名短名表兜底归一（深圳→深圳市）。
+    for short, full in CITY_SHORT_TO_FULL.items():
+        if short in question:
+            return full
+    try:
+        import region_gate  # 同目录
+        for short, full in region_gate.REGION_SHORT_TO_FULL.items():
+            if short in question:
+                return full
+    except Exception:
+        pass
+    return ""
 
 
 def _extract_domains(question: str) -> List[str]:
@@ -130,7 +157,14 @@ def _extract_doc_types(question: str) -> List[str]:
 
 
 def _extract_requested(question: str) -> List[str]:
-    return [name for name, terms in REQUEST_KEYWORDS.items() if any(t in question for t in terms)]
+    found = [name for name, terms in REQUEST_KEYWORDS.items() if any(t in question for t in terms)]
+    if found:
+        return found
+    # 兜底（2026-12-17 实测）：纯法条查询（「第X条原文是什么」）不命中任何请求词，
+    # 旧逻辑会产出空 requested → question_profile 直接报错、Agent 白跑一轮重试。
+    if re.search(r"第[零一二三四五六七八九十百千0-9]+条", question) or "原文" in question or "条文" in question:
+        return ["条文原文"]
+    return []
 
 
 def _extract_entities(question: str) -> List[str]:
@@ -147,13 +181,19 @@ def _extract_entities(question: str) -> List[str]:
 def build_profile(question: str, as_of: str = "", jurisdiction: str = "") -> Dict[str, Any]:
     question = (question or "").strip()
     date_match = DATE_RE.search(question)
+    _jur = _extract_jurisdiction(question, jurisdiction)
+    if not _jur and re.search(r"第[零一二三四五六七八九十百千0-9]+条", question) and ("原文" in question or "条文" in question):
+        _jur = "全国"  # 纯法条原文查询与属地无关，按全国口径，避免画像缺 jurisdiction 报错
+    _entities = _extract_entities(question)
+    if not _entities:
+        _entities = [_jur] if _jur else [question[:16]]
     return {
         "question": question,
-        "jurisdiction": _extract_jurisdiction(question, jurisdiction),
+        "jurisdiction": _jur,
         "as_of": _norm_date(as_of or (date_match.group(1) if date_match else "")),
         "domain": _extract_domains(question),
         "doc_types": _extract_doc_types(question),
-        "entities": _extract_entities(question),
+        "entities": _entities,
         "requested": _extract_requested(question),
     }
 
@@ -208,6 +248,7 @@ def main() -> int:
         parser.error(str(exc))
     out.write_text(json.dumps(profile, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"output": str(out), "profile": profile}, ensure_ascii=False, indent=2))
+    print("[GATE-PASS] question_profile 问题画像已生成", file=sys.stderr)
     return 0
 
 

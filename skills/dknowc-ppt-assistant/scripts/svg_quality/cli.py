@@ -189,5 +189,7 @@ def main() -> None:
 
     if checker.summary["errors"] > 0:
         sys.exit(1)
-    else:
-        sys.exit(0)
+    # 跨平台闸门标记：判据 = 退出码 0 且输出含 [GATE-PASS]（零输出≠通过；
+    # warnings 为建议项，不阻断，见 SKILL.md「命令约定（跨平台）」）。
+    print("[GATE-PASS] svg_quality_checker: errors=0（warnings 不阻断）")
+    sys.exit(0)

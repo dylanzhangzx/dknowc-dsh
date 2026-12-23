@@ -76,7 +76,7 @@ NUMERIC_RULES = {
 }
 # 已限定：文号、公告编号、文件全称。仅写年份不算出处（年份只证明时间）。
 DOC_CONTEXT_RE = re.compile(
-    r"(?:〔\d{4}〕|第\d+号|公告\s*\d{4}\s*年第\s*\d+\s*号|财税\s*〔|《[^》]{2,80}》)"
+    r"(?:〔\d{4}〕|第\d+号|公告\s*\d{4}\s*年第\s*\d+\s*号|财税\s*〔|《[^》]{2,80}》|\[\d+\])"
 )
 # 假设/试算语境：句中出现具体数字也不当作“在断言适用税率”。
 HYPOTHETICAL_RE = re.compile(
@@ -143,6 +143,41 @@ def scan(answer: str) -> List[Dict[str, str]]:
     return findings
 
 
+# 隐私红线（2026-12-23，移植法律助手同款）：交付答案里不得出现未脱敏的身份证号/手机号。
+# 案号、金额、日期不在此列；脱敏格式（手机号前3位+星号+后4位、身份证前6位+星号）放行。
+_ID_RE = re.compile(r"(?<![0-9Xx])\d{17}[0-9Xx](?![0-9Xx])")
+_MOBILE_RE = re.compile(r"(?<![0-9])1[3-9]\d{9}(?![0-9])")
+_MASKED_OK_RE = re.compile(r"[0-9*]{3}\*{3,}[0-9*]{0,4}")
+
+
+def scan_privacy(answer: str) -> List[Dict[str, str]]:
+    """扫描未脱敏的身份证号与手机号；属隐私硬错误，不能用 absolute_review 放行。"""
+    findings: List[Dict[str, str]] = []
+    lines = answer.split("\n")
+    for idx, line in enumerate(lines, 1):
+        for m in _ID_RE.finditer(line):
+            findings.append({
+                "line": str(idx),
+                "term": m.group(0)[:6] + "********",
+                "text": line,
+                "question": "疑似未脱敏的 18 位身份证号：答案与产物必须脱敏（如 前6位+****），请删改",
+            })
+        for m in _MOBILE_RE.finditer(line):
+            span = line[max(0, m.start() - 2):m.end() + 2]
+            if _MASKED_OK_RE.search(span):
+                continue
+            # 金额/编号常被连续数字误中：排除紧跟"元/号/年度"等上下文
+            if re.search(r"[0-9][万亿]|[万亿]\s*$|编号|案号|第\s*\d+", line[max(0, m.start() - 12):m.end() + 4]):
+                continue
+            findings.append({
+                "line": str(idx),
+                "term": m.group(0)[:3] + "****" + m.group(0)[-2:],
+                "text": line,
+                "question": "疑似未脱敏的 11 位手机号：请改为「前3位+星号+后4位」的脱敏形式或删除",
+            })
+    return findings
+
+
 def load_review(path: Path) -> Tuple[object, bool]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -171,9 +206,16 @@ def main() -> int:
         print(f"答案文件不存在：{answer_path}", file=sys.stderr)
         return 2
 
-    findings = scan(answer_path.read_text(encoding="utf-8"))
+    answer_text = answer_path.read_text(encoding="utf-8")
+    wording_findings = scan(answer_text)
+    privacy_findings = scan_privacy(answer_text)
+    findings = wording_findings + privacy_findings
+    # 隐私发现是硬错误：即使 absolute_review 按行号写了说明，也不能放行。
+    privacy_keys = {id(item) for item in privacy_findings}
     if not findings:
+        # 跨平台闸门标记：判据 = 退出码 0 且输出含 [GATE-PASS]（零输出≠通过）。
         print("措辞检查通过：未发现无条件结论或未注明的事实假设")
+        print("[GATE-PASS] check_answer: 措辞检查通过")
         return 0
 
     review, review_loaded = (None, False)
@@ -185,10 +227,15 @@ def main() -> int:
     for item in findings:
         print(f"  第 {item['line']} 行「{item['term']}」：{item['question']}", flush=True)
         print(f"    {item['text'][:180]}", flush=True)
-        if not covered(item, review):
+        if id(item) in privacy_keys or not covered(item, review):
             uncovered.append(item)
 
     if uncovered:
+        privacy_hit = any(id(item) in privacy_keys for item in uncovered)
+        if privacy_hit:
+            print("\n其中包含隐私硬错误（未脱敏手机号/身份证号），不能用 absolute_review 放行，请先脱敏或删除。", file=sys.stderr)
+            print(f"\n未通过的有 {len(uncovered)} 处（含隐私硬错误）。", file=sys.stderr)
+            return 1
         if not review_loaded and args.selfcheck:
             hint = "自检文件不可读，未做复核匹配。"
         elif isinstance(review, dict):
@@ -203,6 +250,7 @@ def main() -> int:
         return 1
 
     print("\n以上表述已在 absolute_review 中逐条说明，可继续生成报告")
+    print("[GATE-PASS] check_answer: 命中项已逐条说明，可继续生成报告")
     return 0
 
 

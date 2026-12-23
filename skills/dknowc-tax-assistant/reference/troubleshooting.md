@@ -40,6 +40,7 @@
 | `次级媒体 external 缺少 official_value 或待核验措辞` | 把媒体报道当官方口径 | 补官方公开口径，或明确写"待核验/未见正式文件" |
 | `答案强断言没有 claim 锚点/引用` | 正文写了结论但没落 claim/角标 | 给该句挂 `[n]` 或写入对应 claim 的 `answer_anchor` |
 | `--out/--run 不能指向 Skill 安装目录内` | 把输出写回安装目录 | 换会话工作区的运行目录，如 `./runs/<任务>-<时间>`；Skill 目录只读 |
+| `--output` 越界被拒（exit 2） | `--output` 指到 run 目录之外（`../` 或 run 外绝对路径） | 把 `--output` 改为 run 目录内的裸文件名（`--run ./runs/<任务>-<时间> --output <名>`）；`--output` 不得写到 run 目录之外 |
 | `--out 目录已有运行结果` | 想复用旧目录跑新任务 | 新建独立 run；续跑/补查用 `--run`，不要复用已有 run |
 | `--output 文件已存在，不覆盖已有产物` | 同一 run 重跑同名产物 | 换文件名（如 `_v2`）或新建 run；报告同题重跑会自动 `_v2` 另存 |
 | 渲染报错「核验未通过，未生成报告」 | 结构轨或 AI 验收轨任一不过 | 按 stderr 列出的原因逐条修正（补角标/补摘录/重跑 verify/补 selfCheck 证据）后重跑；不产出问题报告 |
@@ -53,8 +54,13 @@
 | challenge 返回 SMS_RATE_LIMIT / RESULT_UNKNOWN | 限频或发送结果未确认 | 停点：等用户明确要求或确认收到短信，不自动重发（回落等于再发一次） |
 | `check_answer` 报「税率/征收率」 | 句子里有具体税率数字且同一行没有年度或文号；只写“税率档/税率表”不会报 | 给出 `13%`/`百分之十三`/`13个点` 时补 `2026年` 或文号；假设句无需改写 |
 | 研究资料统计显示 0 项 | 内核 1.0.2 解析器只统计「事实/口径」关键词分节下的**表格行**（三级标题会重置分节，列表不计数） | 按 `## 核心事实总表` / `## 数据口径` 二级标题 + 扁平表格重写；表格直接放二级标题下，不用列表、不套三级小标题 |
-| `initialize.py` 返回 `api_key_invalid` / `ready=false` | Key 格式合法但已失效（401/403） | 按开通引导重新获取 Key；不要用 `--no-verify-key` 绕过 |
+| `initialize.py` 返回 `api_key_invalid` / `search_ready=false` | Key 格式合法但已失效（401/403） | 按开通引导重新获取 Key；不要用 `--no-verify-key` 绕过 |
 | `initialize.py` 提示「已降级放行」 | 校验请求网络超时/5xx | 可继续，首次检索可能失败；联网后重跑 initialize |
+| `initialize.py` 连续 `search_ready=false`、用户拒绝开通或开通失败 | 凭证不可用 | 先按 S1 引导；仍不可用则按 `reference/onboarding_scripts.md` S1b 效力边界 + `reference/degraded-delivery.md` 降级，不先答税务结论 |
+| `verify_claims.py` 无法执行（脚本缺失／解释器不可用／零输出／报错） | 核验组件不可用，**不是**「校验失败」 | 不伪造 `tax_verify.json`、不改 selfCheck 凑门禁、不沿用旧绿标；按 `reference/degraded-delivery.md` 降级交付并明确告知本次无法交付已核验报告 |
+| `check_answer.py` 无法执行（同上） | 措辞闸门不可用 | 同上降级并标注；不得因措辞检查缺席就当已核验 |
+| 交付后只说了「报告已生成」、没给路径 | 未按交付清单执行 | 逐文件列 delivered 绝对路径（一个文件一行）；未列路径视为未交付 |
+| 用户要文件但核验不可用 | 不能出「已核验」三页报告 | 默认无文件交付；明确要文件只给带横幅的说明性 HTML（不得称已核验报告），不交 .md／.txt |
 
 ## 工具侧
 

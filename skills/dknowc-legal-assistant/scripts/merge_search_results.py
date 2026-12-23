@@ -19,7 +19,7 @@
   1-based 序号；答案角标 `[n]` 的 n 就用这个编号（渲染器优先读显式编号，不再依赖
   数组位置）。**写答案时读 `编号` 字段，不要按"某一路材料清单里的第几条"编号。**
 
-用法（输出统一写会话 run 目录，不写 Skill 安装目录）：
+用法（输出统一写会话 run 目录，**不得写到 run 目录之外** / 不写 Skill 安装目录）：
   python3 scripts/merge_search_results.py \
       --run ./runs/20261120-legal-01 \
       --input route1.json --search-key "政策依据路" \
@@ -214,7 +214,7 @@ def _to_article(item: Dict[str, Any], default_key: str = "") -> Dict[str, Any]:
     if item.get("pending"):
         article["pending"] = True
     # 法律场景审计字段透传（2026-11-04）：合并必须保留文章 ID 与选本/版本信息。
-    # 否则多路合并后下游按 文章Id 回填版本元数据会 KeyError（首测实测），
+    # 否则多路合并后下游按 文章Id 回填版本元数据会 KeyError（部分宿主 首测实测），
     # 版本状态/标记/选本依据也会在合并时丢失，报告只能显示“未记录”。
     for _field in (
         "文章Id", "文章类型", "发布或实施机构", "原始标题", "文件标签",
@@ -509,7 +509,7 @@ def main() -> None:
     # 显式材料编号（1.4.0）：给每篇材料盖上 `编号` = 它在合并产物中的 1-based 序号。
     # 渲染器优先读材料上的显式编号（render_trace_html.source_from_article 的 explicit_id），
     # 答案角标 [n] 因此锚定在一个"读得到"的编号上，不必让模型去数数组位置——
-    # 多路合并后总序号与各路内部的相对编号不同（实测需反复确认才敢写），
+    # 多路合并后总序号与各路内部的相对编号不同（实测：部分宿主 需反复确认才敢写），
     # 数错会静默绑到另一份材料且核验单不会报警，故改为显式锚点。
     for _idx, _art in enumerate(merged, start=1):
         _art["编号"] = _idx
@@ -619,6 +619,7 @@ def main() -> None:
     if amounts:
         print("  涉及金额样例：" + "、".join(amounts[:15]))
     print(f"  标题清单（{len(merged)} 篇；含首段摘要，便于识别标题看不出的主题）：")
+    print("[GATE-PASS] merge_search_results 合并完成", file=sys.stderr)
     for t in pool_summary["titles"]:
         line = f"    {t['编号']:>3}. {t['标题']}｜{t['机构']}｜{t['日期']}"
         if t.get("摘要"):

@@ -32,17 +32,19 @@
   },
   "selfcheck": {
     "labels": {
-      "事实有据": "事实有据",
-      "结构完整": "结构完整",
-      "无占位残留": "无占位残留",
-      "无AI味": "无AI味",
-      "格式合规": "格式合规"
+      "fact_basis": "事实有据",
+      "binding": "角标绑定",
+      "consistency": "答案一致",
+      "freshness": "时效确认",
+      "no_gap": "无未核验断言"
     }
   },
   "agent_track": {
     "enabled": true,
-    "require_evidence": true
+    "require_evidence": true,
+    "require_complete": true
   },
+  "official_host_allow": [],
   "stage": {
     "enable": false
   },

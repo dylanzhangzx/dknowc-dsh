@@ -49,9 +49,7 @@
     "enabled": true,
     "require_evidence": true
   },
-  "official_host_allow": [
-    "mpfa.org.hk"
-  ],
+  "official_host_allow": [],
   "stage": {
     "enable": false
   },

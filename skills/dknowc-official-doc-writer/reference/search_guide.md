@@ -108,7 +108,7 @@
 
 禁止在用户可见方案中出现以下内容：
 
-- `--area`、`--search-type`、`--no-policy`、`--search-channel`、`--clean`、`--output` 等脚本参数
+- `--service-area`（`--service-area` 为兼容别名）、`--search-type`、`--no-policy`、`--search-channel`、`--clean`、`--output` 等脚本参数
 - “参数”列或“参数：...”字段
 - `python3 scripts/dkag_search.py ...` 形式的命令
 - 输出文件名、JSON 文件名或内部保存路径
@@ -224,12 +224,12 @@ python3 scripts/extract_reference.py dknowc-output/${DSH_SESSION_ID:0:8}/officia
 
 **阶段一·首轮深度搜索（3 路按素材类型）**
 
-1. 每路调用 `python3 scripts/deep_query.py "<query>" --area <地域> --json-only --output deep_<任务>_<路名>.json`（需 API Key）。参数：`query`（按 Query 生成原则，**对象+关注方向，不限定到具体文件名/文号**）、`--area`（默认单地域；多地比较场景可逗号分隔传多地域，服务端自动拆子查询）。完整返回 JSON 由脚本**直接落盘**到 `dknowc-output/${DSH_SESSION_ID:0:8}/official-docs/search-results/deep_<任务>_<路名>.json`，脚本随后自动 `json.load` 校验；解析出 0 篇或 JSON 非法会直接报错退出。 **落盘文件名必须带任务标识**：同一技能目录可能被多个会话同时使用（宿主并行开窗），只用固定路名（deep_policy.json 等）会被其他会话覆盖，导致转换后篇数与内容错位、素材清单与合并产物对不上；发现文件篇数与预期不符时按覆盖处理、重跑该路。
+1. 每路调用 `python3 scripts/deep_query.py "<query>" --service-area <地域> --json-only --output deep_<任务>_<路名>.json`（需 API Key）。参数：`query`（按 Query 生成原则，**对象+关注方向，不限定到具体文件名/文号**）、`--service-area`（默认单地域；多地比较场景可逗号分隔传多地域，服务端自动拆子查询）。完整返回 JSON 由脚本**直接落盘**到 `dknowc-output/${DSH_SESSION_ID:0:8}/official-docs/search-results/deep_<任务>_<路名>.json`，脚本随后自动 `json.load` 校验；解析出 0 篇或 JSON 非法会直接报错退出。 **落盘文件名必须带任务标识**：同一技能目录可能被多个会话同时使用（宿主并行开窗），只用固定路名（deep_policy.json 等）会被其他会话覆盖，导致转换后篇数与内容错位、素材清单与合并产物对不上；发现文件篇数与预期不符时按覆盖处理、重跑该路。
 2. **每路返回后，立即单独落盘并校验**：完整返回 JSON 原样保存在 `dknowc-output/${DSH_SESSION_ID:0:8}/official-docs/search-results/deep_<任务>_<路名>.json`，随后立即用 Python `json.load` 校验合法性。**未落盘校验通过前，不得发起下一路**；**不得"先把结果攒在对话里、等整批完成后统一落盘"**——宿主对工具结果有清理机制，延迟落盘的结果会"过期"无法读取，路数越多、越依赖"先攒后写"，越容易整批拿不到结果。
 3. 运行转换：
 
 ```bash
-python3 scripts/deep_convert.py dknowc-output/${DSH_SESSION_ID:0:8}/official-docs/search-results/deep_<任务>_<路名>.json --area 地域 --purpose "该路搜索目的"
+python3 scripts/deep_convert.py dknowc-output/${DSH_SESSION_ID:0:8}/official-docs/search-results/deep_<任务>_<路名>.json --service-area 地域 --purpose "该路搜索目的"
 ```
 
 4. 转换产物（`result_deep_<任务>_<路名>.json`）与脚本通道 `--clean` 输出**同构**（顶层 `articles`/`total_articles`/`total_paragraphs`/`search_meta`，段落带自增 `id`）；**含快照/段落标题/发布日期可信度与文章级文号**（writtenText，`deep_convert.py` 映射为「发文字号」，部分政策类文章携带）。脚本解析出 0 篇材料会直接报错退出（不会写入空结果）。
@@ -237,7 +237,7 @@ python3 scripts/deep_convert.py dknowc-output/${DSH_SESSION_ID:0:8}/official-doc
 **阶段二·可信搜索补搜（缺口驱动）**
 
 5. 深度搜索返回**含快照/段落标题/发布日期可信度**（`deep_convert.py` 已保留），文章级文号 **writtenText** 已返回并映射为「发文字号」——**补搜一律按缺口驱动**：关键政策文件/政策原文/数据口径仍缺才补，不再为拿文号而必补；数据/案例按研究资料口径表缺口决定。
-6. 补搜调用 `python3 scripts/dkag_search.py "<query>" --area <地域> --time <时间> --purpose "<搜索目的>" --clean --output result_<路名>.json`（参数见 `reference/search_policy.md` 执行命令节；默认 `segmentCount=4`、`simplified=false`）。返回**立即完整落盘**到 `dknowc-output/${DSH_SESSION_ID:0:8}/official-docs/search-results/` 并 `json.load` 校验。
+6. 补搜调用 `python3 scripts/dkag_search.py "<query>" --service-area <地域> --time <时间> --purpose "<搜索目的>" --clean --output result_<路名>.json`（参数见 `reference/search_policy.md` 执行命令节；默认 `segmentCount=4`、`simplified=false`）。返回**立即完整落盘**到 `dknowc-output/${DSH_SESSION_ID:0:8}/official-docs/search-results/` 并 `json.load` 校验。
 7. **合并**：库内深度产物与补搜产物用 `merge_search_results.py` 合并后进入素材分类；触发降级时，联网模式与宿主 WebSearch 的外部材料经 `websearch_convert.py` 转换后并入同一合并产物（带「非官方来源」标记）；库内产物与降级补入材料都纳入溯源核验报告材料面板（同一文件深搜与补搜都召回时字段取并集，文号以非空字段为准）。
 
 **阶段三·公开网络检索（联网降级，缺口仍存时）**
@@ -275,7 +275,7 @@ python3 scripts/deep_convert.py dknowc-output/${DSH_SESSION_ID:0:8}/official-doc
 内部执行（不向用户展示）：
 
 ```bash
-python3 scripts/dkag_search.py "检索词" --area 地域 --search-channel webSearch --clean --output result_webref.json
+python3 scripts/dkag_search.py "检索词" --service-area 地域 --search-channel webSearch --clean --output result_webref.json
 ```
 
 使用纪律（详见 `reference/search_policy.md` 自由搜索边界）：
@@ -363,13 +363,13 @@ JSON 示例：
   "self_check": {
     "事实有据": {"verdict": "pass", "basis": "关键结论逐条对照素材清单核过",
                  "evidence": ["[1] 条例第八条政务服务应用条款支撑正文第二段", "数据口径与 2026 年公开报道一致"]},
-    "结构完整": {"verdict": "pass", "basis": "标题、主送、正文、落款齐备",
-                 "evidence": ["正文含成文日期 2026-11-25；章节序号连续"]},
-    "无占位残留": {"verdict": "pass", "basis": "全文无待填占位符",
-                 "evidence": ["逐行检查无【 】与 X X 残留；检查日期 2026-11-25"]},
-    "无AI味": {"verdict": "pass", "basis": "无套话堆砌与排比模板",
-                 "evidence": ["对照 reference/anti_ai_patterns.md 清单逐项过；成文 2026-11"]},
-    "格式合规": {"verdict": "pending", "basis": "发文字号待正式编号后回填",
+    "角标绑定": {"verdict": "pass", "basis": "正文每处 [n] 都与素材清单序号一一对应",
+                 "evidence": ["[1] 对应《深圳经济特区人工智能产业促进条例》第八条", "正文第二段角标数与引用对照条目数一致"]},
+    "答案一致": {"verdict": "pass", "basis": "正文数字与材料原文逐一核对",
+                 "evidence": ["[1] 原文「第八条」，正文作第八条"]},
+    "时效确认": {"verdict": "pass", "basis": "所引文件均为现行有效版本",
+                 "evidence": ["[1] 2024 年发布，status=现行"]},
+    "无未核验断言": {"verdict": "pending", "basis": "发文字号待正式编号后回填",
                  "evidence": ["文号 深府函〔2026〕X 号留空待编；版式按 GB/T 9704 核对"]}
   },
   "materials": [
@@ -423,7 +423,7 @@ JSON 示例：
 - 正式公文正文中不得包含 `【素材使用情况】`、`【知识专库链接】`、知识专库 URL 或素材清单。
 - 产出物 HTML 的正文页即正式内容、溯源核验报告页与知识专库页为辅助核验信息，不附在 Word 正文后；它包含核验报告单、完整正文和可点击溯源交互。
 - 报告不再包含知识专库链接区：未引用召回材料已全量进入材料面板，完整召回在报告中即可回看；JSON 中无需 `knowledge_bases` 字段（残留该字段会被忽略）。
-- `self_check` 为必填字段，**两轨验收的 Agent 轨**：把成稿快速自检的 5 项结果（`事实有据` / `结构完整` / `无占位残留` / `无AI味` / `格式合规`）按**结构化契约**如实写入——每项 `{"verdict": "pass|fail|pending", "basis": "结论依据", "evidence": ["可回查证据", …]}`。**键名必须是这五个中文键**，英文键（如 `fact_basis`）与"备注"等额外键都不构成核验项；**`evidence` 必须含可回查要素**（材料角标 `[n]`／条款号／发文字号〔2026〕X号／日期／文件名／GB 标准号任一），声明"通过"但证据无要素、或裸写"通过"，渲染器按"证据不足"拦截、不产出 HTML；`fail` 是否决项，`pending` 如实标注待复核。不得省略，也不得未检查就填 pass——核验单展示的就是这 5 项及其证据，如实填写是报告可信的前提。完整规则与提交示例见 `reference/materials_pipeline.md` 第五节「两轨验收」。
+- `self_check` 为必填字段，**两轨验收的 Agent 轨**：按**结构化契约**如实写入五项——`事实有据` / `角标绑定` / `答案一致` / `时效确认` / `无未核验断言`（对应内核键 `fact_basis` / `binding` / `consistency` / `freshness` / `no_gap`，中英两种写法内核都认），每项 `{"verdict": "pass|fail|pending", "basis": "结论依据", "evidence": ["可回查证据", …]}`。**五项必须齐全**：内核 1.0.3 起 `require_complete` 为硬闸（**1.0.4 起该配置真生效**），缺失/缺项/散文 → 退出码 15、不生成报告。"备注"等额外键不构成核验项；**`evidence` 必须含可回查要素**（材料角标 `[n]` 且编号须在本次材料集合内／条款号／发文字号〔2026〕X号／日期／文件名／GB 标准号任一），声明"通过"但证据无要素（退出码 13）、或裸写"通过"，渲染器按证据不足拦截、不产出 HTML；`fail` 是否决项（退出码 12），`pending` 如实标注待复核且算已执行。不得省略，也不得未检查就填 pass——核验单展示的就是这 5 项及其证据，如实填写是报告可信的前提。完整规则与提交示例见 `reference/materials_pipeline.md` 第五节「两轨验收」。
 - `materials[].type` 使用四分类取值：`政策依据型` / `数据支撑型` / `参考案例型` / `表述参考型`；报告只把它用作来源卡左侧色条（不展示类型文字标签、不参与统计与筛选），仍须如实填写——分类是素材清单先行流程的产物。
 - `materials` 中每条素材至少包含 `material_name`、`source`、`section`、`support`；来自深知可信搜索的材料还必须把原始结果的 `源网址` 原样写入 `source_url`，不得依赖规范化标题反查。接口未返回原网址时不填、不猜测。存在数据口径、发布日期、文号或强判断时，应补充 `verification`，并使用“已完成……核验”口径，不得写“建议核对”“需人工核验”“以官方最新口径为准”等削弱可信度的措辞。
 - `materials[]` 与 `recalled_materials[]` 每条必须带 `snapshot_url`（可选，接口 screenShotPath 快照链接，原文链接失效时的存档回看）、`search_key`（该材料来自哪一次搜索的阅读友好名，如“北京·养老政策”；同一次搜索的材料用同一个 key）。多路检索时报告据此在材料面板生成检索筛选胶囊，单路检索时自动隐藏。

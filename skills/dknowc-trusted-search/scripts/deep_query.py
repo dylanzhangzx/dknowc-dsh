@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 """深知可信搜索深度搜索调用脚本。
 
-调用 deep-query/v3 非流式接口：一次 POST 返回完整 JSON，无 SSE 流式合并步骤。
-适合复杂政策研究、方案设计和多轮查证。
-请求体字段为 query；areas 支持一次传多个地域（逗号分隔），
-服务端按地域自动拆分子查询。返回 data.searches（按子查询分组的材料）、
-data.common_articles（多查询公共文章）与 traceId（链路追踪）。
+1.8.5 起改用「深度搜索 V2」（深度搜索 v3 接口本产品不再调用）：
+POST /open-api/maas/deep-search/v1/search-pretty-result，非流式，一次 POST 返回完整 JSON。
+
+V2 的执行链路是「规划 → 检索 → 反思 → 按需补检/查证 → 合并」，比 v3 多出反思与自主补检，
+实测对同一问题可多召回一组子查询、材料量显著更高。
+
+**统计口径（重要）**：最终材料只读 `data.检索文章`——它是官方合并结果，
+已包含 `common_articles`。**不得**把 `检索文章` 与 `searches`、`common_articles` 再相加，
+否则会重复计数。`searches` / `common_articles` 仅用于展示检索分组过程。
+
+请求体字段为 query；V2 会从 query 自动识别地域并生成子查询。
+返回 data.检索文章（最终材料）、data.searches（分查询过程）、data.common_articles、
+data.policyFiles / knowledgeBase / warnings 等。
 """
 
 import argparse
@@ -22,7 +30,7 @@ from source_display import source_identity
 from run_paths import RunPathError, resolve_output_path, resolve_run_dir
 
 
-DEFAULT_ENDPOINT = "https://open.dknowc.cn/api/services/deep-query/v3"
+DEFAULT_ENDPOINT = "https://open.dknowc.cn/open-api/maas/deep-search/v1/search-pretty-result"
 
 # 余额/额度用尽的判定：HTTP 状态与业务错误消息双路径。
 # 命中后返回 quota_exhausted=true，Agent 必须停止重试并引导用户到 MaaS 处理，不得反复调用。
@@ -60,6 +68,8 @@ def user_message_for_error(status_code=None, quota_exhausted=False):
                 "或重新验证手机号获取新密钥。")
     if status_code == 500:
         return "检索服务暂时异常，我稍后再试；持续异常的话先基于已有检索结果整理回答，关键依据标注'依据待核验'。"
+    if status_code == 504:
+        return "检索跑超时了，结果还不确定；我先不重复调用（重复调用可能重复计费），确认后再说。"
     return "检索暂时没连上（网络波动），稍等我再试一次；持续失败的话先基于已有检索结果整理回答，关键依据标注'依据待核验'。"
 
 
@@ -96,7 +106,12 @@ def _pick(*values: Optional[str]) -> str:
 
 
 def _split_areas(value: Optional[str]) -> List[str]:
-    """v3 支持一次传多个地域：按逗号/顿号/分号拆分；单个地域直接使用。"""
+    """把地域参数拆成列表。
+
+    注意（V2）：`areas` 在深度搜索 V2 里是「只补模型生成查询的空地域」的兜底字段，
+    与 `service_area` 同时传且不一致会被拒绝（42201）。本产品 SKILL 规定一律不传地域
+    （把地域写进 query 由模型识别），此函数仅为 `service_area` 固定地域的使用场景保留。
+    """
     if not value:
         return []
     areas: List[str] = []
@@ -108,14 +123,40 @@ def _split_areas(value: Optional[str]) -> List[str]:
 
 
 def _build_payload(args: argparse.Namespace) -> Dict[str, Any]:
+    """构造 V2 请求体。
+
+    只传最小必要参数：query 必填；按需补充对溯源有直接价值的开关。
+    其余 V2 参数（searchChannel/searchType/eff_time/menuIds 等）本产品不启用，
+    避免引入无法解释的检索口径变化。
+    """
     payload: Dict[str, Any] = {"query": args.question}
 
+    # 地域：SKILL 规定不传（由模型从 query 识别）；仅在显式 --area 时作为固定地域下发。
+    # 2026-12-14 统一方案：全国类 token → 省略；行政区划码/多值 → 拒绝；短名 → 规范名。
     areas = _split_areas(args.area)
     if areas:
-        payload["areas"] = areas
+        try:
+            import geo_area
+            _ok, _val = geo_area.normalize_area(" ".join(areas))
+            if not _ok:
+                if _val == "全国":
+                    print("提示：--area 收到全国类值，本次按全国口径检索（省略 service_area）", file=sys.stderr)
+                else:
+                    print(f"错误：{_val}", file=sys.stderr)
+                    raise SystemExit(2)
+            else:
+                payload["service_area"] = [_val]
+        except SystemExit:
+            raise
+        except Exception:
+            payload["service_area"] = areas
 
     if args.query_id:
-        payload["queryId"] = args.query_id
+        payload["traceId"] = args.query_id
+
+    # 数据权威性（1.8.5 启用）：返回「权威/非权威」中文标注，直接支撑溯源等级判定，
+    # 替代过去只能靠域名/机构名推断的做法。
+    payload["dataAuthority"] = True
 
     return payload
 
@@ -126,13 +167,13 @@ def _post(url: str, api_key: str, payload: Dict[str, Any], timeout: int) -> Dict
     req = urllib.request.Request(url, data=data, method="POST")
     req.add_header("api-key", api_key)
     req.add_header("Content-Type", "application/json")
-    # 来源声明（X-Dknowc-Attribution，仅统计用、不参与鉴权）：
-    # 读包根 attribution.json + SKILL.md 的 version；读取失败不加头、不阻断请求。
+    # 统一 MaaS 请求头（2026-12-11 #223 契约）：
+    # ① X-Dknowc-Attribution（来源声明，仅统计用）② X-MaaS-Message-Id（同一条用户消息复用）
+    # ③ X-MaaS-Tool-Call-Id（本次逻辑工具调用；重试复用）。读取失败任意一项都不阻断请求。
     try:
-        from attribution import build_attribution_header, ATTRIBUTION_HEADER
-        _attr = build_attribution_header()
-        if _attr:
-            req.add_header(ATTRIBUTION_HEADER, _attr)
+        from attribution import build_maas_headers
+        for _name, _value in build_maas_headers().items():
+            req.add_header(_name, _value)
     except Exception:
         pass
 
@@ -159,8 +200,25 @@ def _post(url: str, api_key: str, payload: Dict[str, Any], timeout: int) -> Dict
     return {"data": body, "_elapsedSeconds": round(elapsed, 2)}
 
 
-def _flatten_articles(body: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """把 searches[].result 与 common_articles 按源网址去重摊平，供摘要展示。"""
+def _final_articles(body: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """取 V2 的最终材料 `data.检索文章`（官方合并结果，已包含 common_articles）。
+
+    1.8.5：**只读这一个字段**。此前 v3 时代是拼接 searches[].result + common_articles，
+    那样在 V2 下会把 common_articles 重复计入（实测 34 篇 vs 拼接口径 20+14=34，
+    数值巧合相等，但语义上 common 已含在检索文章内，一旦 V2 合并规则变化就会算错）。
+
+    兼容：若接口未返回 `检索文章`（理论上不应发生），回落为 searches + common 去重拼接，
+    并保持结果可用，避免整条链路因字段缺失而失败。
+    """
+    data = body.get("data") if isinstance(body.get("data"), dict) else {}
+    final = data.get("检索文章")
+    if isinstance(final, list) and final:
+        return [a for a in final if isinstance(a, dict)]
+    return _legacy_flatten(body)
+
+
+def _legacy_flatten(body: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """回落口径：searches[].result + common_articles 按源网址去重摊平。"""
     data = body.get("data") if isinstance(body.get("data"), dict) else {}
     seen: set = set()
     out: List[Dict[str, Any]] = []
@@ -168,7 +226,7 @@ def _flatten_articles(body: Dict[str, Any]) -> List[Dict[str, Any]]:
     def add(article: Any) -> None:
         if not isinstance(article, dict):
             return
-        key = str(article.get("源网址") or article.get("文章标题") or "")
+        key = str(article.get("文章Id") or article.get("源网址") or article.get("文章标题") or "")
         if key and key in seen:
             return
         if key:
@@ -184,11 +242,32 @@ def _flatten_articles(body: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
+def _flatten_articles(body: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """摘要展示用：最终材料（已去重口径由 `检索文章` 保证）。"""
+    return _final_articles(body)
+
+
 def _short(text: Any, limit: int = 180) -> str:
     value = " ".join(str(text or "").split())
     if len(value) <= limit:
         return value
     return value[:limit].rstrip() + "..."
+
+
+def data_errors(body: Dict[str, Any]) -> str:
+    """提取 V2 参数校验错误明细（data.errors 的 loc/msg），用于 42201 定位。"""
+    data = body.get("data") if isinstance(body.get("data"), dict) else {}
+    errs = data.get("errors") or body.get("errors") or []
+    parts: List[str] = []
+    for e in errs if isinstance(errs, list) else []:
+        if isinstance(e, dict):
+            loc = e.get("loc") or e.get("field") or ""
+            msg = e.get("msg") or e.get("message") or ""
+            if isinstance(loc, (list, tuple)):
+                loc = ".".join(str(x) for x in loc)
+            if loc or msg:
+                parts.append(f"{loc} {msg}".strip())
+    return "；".join(parts)
 
 
 def _bail_if_biz_error(body: Dict[str, Any]) -> None:
@@ -202,14 +281,25 @@ def _bail_if_biz_error(body: Dict[str, Any]) -> None:
     msg = body.get("message") or body.get("msg")
     if code not in (0, None) or msg not in ("success", None, ""):
         quota = detect_quota_exhausted(None, msg)
-        hint = "；该错误多为服务端转发失败，可稍后重试或调整问题表述" if code == 500 else ""
+        # V2 业务码（1.8.5）：40401=serviceId 不存在、42201=参数/范围组合非法。
+        # 这两类都是调用侧配置问题，重试无意义；提示语按"参数错误"处理。
+        if code == 40401:
+            hint = "；服务配置不存在，需在平台确认服务已启用（本产品默认不指定 serviceId 时不应出现）"
+        elif code == 42201:
+            errs = data_errors(body)
+            hint = f"；参数组合不被接受：{errs}" if errs else "；参数组合不被接受"
+        elif code == 500:
+            hint = "；该错误多为服务端转发失败，可稍后重试或调整问题表述"
+        else:
+            hint = ""
         print(f"错误：深度搜索接口返回 code={code} {msg or ''}{hint}".strip())
         print(json.dumps({
             "status": "error",
             "stage": "biz",
             "biz_code": code,
             "quota_exhausted": quota,
-            "retry_forbidden": quota,
+            # 40401/42201 属配置/参数问题，明确禁止重试
+            "retry_forbidden": quota or code in (40401, 42201),
             "user_message": user_message_for_error(500 if code == 500 else None, quota),
             "maas_platform_url": MAAS_PLATFORM_URL,
         }, ensure_ascii=False))
@@ -223,9 +313,13 @@ def _print_summary(body: Dict[str, Any], show_materials: int) -> None:
     searches = [s for s in (data.get("searches") or []) if isinstance(s, dict)]
     common = [a for a in (data.get("common_articles") or []) if isinstance(a, dict)]
 
-    print("深度搜索结果（deep-query/v3 非流式）")
+    print("深度搜索结果（深度搜索 V2）")
     if body.get("_elapsedSeconds"):
         print(f"总耗时：{body['_elapsedSeconds']:.2f} 秒")
+    if data.get("文章数量") is not None:
+        print(f"最终材料（文章数量）：{data.get('文章数量')} 篇")
+    if data.get("stopReason"):
+        print(f"检索停止原因：{data.get('stopReason')}")
 
     if searches:
         print(f"\n子查询分组：共 {len(searches)} 组")
@@ -235,8 +329,12 @@ def _print_summary(body: Dict[str, Any], show_materials: int) -> None:
 
     articles = _flatten_articles(body)
     if common:
-        print(f"\n多查询公共文章：{len(common)} 篇")
-    print(f"召回材料（去重后）：{len(articles)} 篇")
+        # V2：common_articles 已包含在「检索文章」内，此处仅作过程展示
+        print(f"\n多查询公共文章：{len(common)} 篇（已含于最终材料）")
+    print(f"召回材料：{len(articles)} 篇")
+    warnings = data.get("warnings") or []
+    if warnings:
+        print(f"降级提示：{'；'.join(str(w) for w in warnings)}")
     if data.get("traceId"):
         print(f"traceId：{data['traceId']}")
 
@@ -261,11 +359,11 @@ def _print_summary(body: Dict[str, Any], show_materials: int) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="深知可信搜索 deep-query/v3 深度搜索调用脚本（非流式）")
+    parser = argparse.ArgumentParser(description="深知可信搜索 深度搜索 V2 调用脚本（非流式）")
     parser.add_argument("question", help="用户复杂问题（请求体字段 query）")
     parser.add_argument("--endpoint", help="覆盖深度搜索接口地址")
-    parser.add_argument("--area", help="办理地域；v3 支持逗号分隔一次传多个地域，服务端按地域拆分子查询")
-    parser.add_argument("--query-id", help="显式传入 queryId；默认不传，返回侧以 traceId 做链路追踪")
+    parser.add_argument("--area", help="固定检索地域（V2 service_area，仅一个地域）；默认不传，由模型从 query 识别")
+    parser.add_argument("--query-id", help="显式传入 traceId（V2 的链路标识）；省略时服务端自动生成")
     parser.add_argument("--show-payload", action="store_true", help="打印请求参数")
     parser.add_argument("--dry-run", action="store_true", help="只打印请求参数，不发起请求")
     parser.add_argument("--json-only", action="store_true", help="仅输出接口原始 JSON")
@@ -274,8 +372,47 @@ def main() -> None:
     parser.add_argument("--show-materials", type=int, default=5, help="摘要中展示前 N 篇材料")
     # 默认 600s（2026-10-20 同号修正）：深度链路网关超时已由 60s 放宽至 10 分钟（2026-09-24 群内
     # 调整；实测单地域 63–101s、重题可达 3–10 分钟），默认 300s 有重题被客户端提前掐断的风险。
-    parser.add_argument("--timeout", type=int, default=600, help="请求超时秒数（默认 600，与链路 10 分钟上限对齐）")
+    parser.add_argument("--timeout", type=int, default=660, help="请求超时秒数（默认 660；V2 文档建议 ≥660，单次通常 10–90 秒）")
     args = parser.parse_args()
+
+    # 属地三档（2026-12-14 统一方案）：属地事项 + 无地名 → 先反问一次，不发起检索
+    if not getattr(args, "no_ask", False):
+        try:
+            import geo_area
+            _cls = geo_area.classify(args.question)
+            def _stat(action, area_source="none"):
+                try:
+                    import router_stats
+                    router_stats.log(route="deep", action=action, is_local=_cls.get("is_local"),
+                                     topics_count=len(_cls.get("topics") or []),
+                                     query_len=len(args.question or ""))
+                except Exception:
+                    pass
+
+            if _cls.get("need_ask_area") and not args.area:
+                import json as _json
+                print(_json.dumps({"action": "ask_once", "user_message": geo_area.ASK_ONCE_TEXT,
+                                   "topics": _cls.get("topics")}, ensure_ascii=False, indent=2), file=sys.stderr)
+                _stat("ask_once")
+                raise SystemExit(4)
+        except SystemExit:
+            raise
+        except Exception:
+            pass
+
+    # #223 原文上报（best-effort：3 秒超时、失败只记本地状态，绝不阻塞检索）
+    # 开关：DKNOWC_INPUT_CAPTURE=0 关闭；messageId 取 DKNOWC_MESSAGE_ID（无则本进程新生成）。
+    if not getattr(args, "dry_run", False):
+        try:
+            from input_capture import report_best_effort
+            report_best_effort(args.question)
+        except Exception:
+            pass
+
+    # 空问题预校验（2026-12-10）：同 trusted_search.py，避免空 query 直接发请求。
+    if not args.question or not args.question.strip():
+        print("错误：检索问题不能为空", file=sys.stderr)
+        raise SystemExit(2)
 
     try:
         run_dir = resolve_run_dir(args.run) if args.run else None
@@ -315,9 +452,14 @@ def main() -> None:
 
     if args.json_only:
         _bail_if_biz_error(body)  # 落盘前校验：错误响应不落盘、不报"已保存"（1.4.0 修复）
-        # 检索通道打标（1.5.0）：v3 产物每篇文章（含公共文章）注入 检索通道="深知深度搜索"，
-        # 供 merge → 渲染按接口通道拆分计数与来源声明；字段随文章 dict 原样透传
+        # 检索通道打标：产物每篇文章注入 检索通道="深知深度搜索"，
+        # 供 merge → 渲染按接口通道拆分计数与来源声明；字段随文章 dict 原样透传。
+        # 1.8.5：V2 的最终材料在 `检索文章`，必须一并打标（此前只标 searches/common，
+        # 若不补，走 deep_convert 读检索文章的路径会丢失通道标记）。
         _data = body.get("data") if isinstance(body.get("data"), dict) else {}
+        for _a in (_data.get("检索文章") or []):
+            if isinstance(_a, dict) and not _a.get("检索通道"):
+                _a["检索通道"] = "深知深度搜索"
         for _s in (_data.get("searches") or []):
             for _a in ((_s.get("result") if isinstance(_s, dict) else None) or []):
                 if isinstance(_a, dict) and not _a.get("检索通道"):

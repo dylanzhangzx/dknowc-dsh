@@ -296,7 +296,10 @@ def build_cards(payload: Any, question_jurisdiction: str = "") -> Dict[str, Any]
         if unofficial and not explicit and nature == "未知":
             warnings.append(f"来源 {sid} 无法判定来源性质，已标“未知”")
         cards.append({
-            "id": str(item.get("文章Id") or f"s{idx}"),
+            # 材料 id 统一为「合并产物里的数字编号」（与答案角标 [n] 同源）
+            "id": str(item.get("编号") or idx),
+            # 稳定身份（1.0.7 rev6）：指纹用真实文章Id；与 id 并存不互相覆盖
+            "article_id": str(item.get("文章Id") or item.get("articleId") or item.get("article_id") or ""),
             "article_no": item.get("编号"),
             "title": title,
             "issuer": _first(item, "发布或实施机构", "发布机关"),
@@ -312,6 +315,7 @@ def build_cards(payload: Any, question_jurisdiction: str = "") -> Dict[str, Any]
             "data_authority": data_authority,
             "published_at": _first(item, "发布日期", "date"),
             "effective_at": _first(item, "生效日期", "effectiveDate"),
+            "validity_status": _first(item, "版本状态", "时效状态", "validityStatus"),
             "url": _first(item, "源网址", "url", "原文链接"),
             "doc_number": _first(item, "发文字号", "文号"),
             "tax_types": _tax_types(item, title),

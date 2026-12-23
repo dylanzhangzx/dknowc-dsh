@@ -211,6 +211,41 @@ OUT_OF_SCOPE_TERMS = (
     "日本", "韩国", "德国", "法国", "欧盟", "跨境税收协定",
 )
 
+# ── 属地事项清单（2026-12-14，产品负责人：大量问题与属地相关）─────────────────
+# 判定口径：命中即视为「属地事项」，需要地域才有准确答案；同名全国统一标准的事项不列入，
+# 例如子女教育/赡养老人等专项附加扣除（全国统一），只有按城市分档的住房租金单列。
+REGION_SENSITIVE_ITEMS = {
+    "社保缴费基数": (
+        "社保", "社会保险", "养老保险", "医疗保险", "失业保险", "工伤保险",
+        "生育保险", "缴费基数", "社保费", "灵活就业",
+    ),
+    "住房公积金": ("公积金", "住房公积金"),
+    "地方税收优惠/地方附加": (
+        "地方附加", "城建税", "城市维护建设税", "教育费附加", "地方教育附加",
+        "地方优惠", "税收返还", "财政返还",
+    ),
+    "个人所得税专项附加扣除（地方差异项）": ("住房租金",),
+    "房产交易税费": (
+        "房产交易", "二手房", "住房交易", "契税", "房产税", "卖房", "购房",
+    ),
+    "车辆购置": ("车辆购置税", "车购税", "购置税", "买车", "购车"),
+    "印花税（地方口径）": ("印花税",),
+    "地方性财政补贴": ("财政补贴", "补贴", "奖励", "返还"),
+    "个体工商户地方政策": ("个体工商户", "个体户"),
+}
+
+REGION_SOURCE_VALUES = ("explicit", "inferred", "missing")
+
+REGION_PROMPT_TEMPLATE = (
+    "这个问题涉及地方口径（{items}）。为给你准确答案，先确认一下：你在哪个省/市？"
+    "如果暂不方便提供，我可以先按国家层面口径回答，并标注你所在省市可能不同。"
+)
+
+REGION_FALLBACK_NOTICE = (
+    "按国家层面口径作答；你所在省市的{items}可能有地方差异，"
+    "建议确认属地后再核对（需确认的差异点：{items}）。"
+)
+
 DATE_RE = re.compile(r"(20\d{2}[-年/]\d{1,2}[-月/]\d{1,2}日?)")
 YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 LOCALITY_RE = re.compile(r"([一-龥]{2,10}(?:县|区|市|旗|盟|州))")
@@ -271,8 +306,12 @@ def _extract_jurisdiction(question: str, explicit: str = "") -> str:
         idx = question.find(province)
         if idx >= 0:
             rest = question[idx + len(province):]
+            # 去掉紧跟在省名后的年份/序号等噪声（如「浙江省年杭州市」→「杭州市」）
+            rest = re.sub(r"^[0-9()（）\s年月日.、，,的]+", "", rest)
     match = LOCALITY_RE.search(rest)
     locality = match.group(1) if match else ""
+    # 去掉「2026年杭州市」里混进区名前的年份/标点噪声
+    locality = re.sub(r"^[0-9()（）\s年月日.、，,的]+", "", locality)
     if locality in {"本市", "该市", "全市", "各县", "市区", "当地", "本省", "全省", "全国"}:
         locality = ""
     if province and locality:
@@ -280,12 +319,59 @@ def _extract_jurisdiction(question: str, explicit: str = "") -> str:
     if province:
         return province
     if locality:
-        return _find_city_province(locality) or locality
+        mapped = _find_city_province(locality)
+        if mapped and mapped != locality:
+            return mapped + locality      # 如「深圳市」→「广东省深圳市」，「大兴区」→「北京市大兴区」
+        return mapped or locality
     city_province = _find_city_province(question)
     if city_province:
         return city_province
     # 税务问题绝大多数默认全国口径；地方口径会在标题/机构里体现，由 source_cards 再核。
     return "全国"
+
+
+def _region_items(question: str) -> List[str]:
+    """命中的属地事项类别（按清单顺序）。"""
+    return [name for name, terms in REGION_SENSITIVE_ITEMS.items()
+            if any(t in question for t in terms)]
+
+
+def _region_meta(question: str, explicit_jurisdiction: str = "",
+                 region_source: str = "") -> Dict[str, Any]:
+    """计算 region_required / region_source / region_prompt / region_fallback_notice。
+
+    - region_required：是否属地事项（见 REGION_SENSITIVE_ITEMS）
+    - region_source：explicit=用户问题里直接说了地名；inferred=由 Agent 从上下文补入
+      （--jurisdiction）；missing=没有任何地域信息
+    - 缺地域且属地事项 → region_prompt（反问一次）；用户不答/说全国时用 region_fallback_notice
+    """
+    items = _region_items(question)
+    required = bool(items)
+    place_in_question = _extract_jurisdiction(question) != "全国"
+    jurisdiction = _extract_jurisdiction(question, explicit_jurisdiction)
+    has_place = jurisdiction not in ("", "全国")
+    if region_source not in REGION_SOURCE_VALUES:
+        if not has_place:
+            region_source = "missing"
+        elif place_in_question:
+            region_source = "explicit"      # 用户问题里直接说了地名
+        else:
+            region_source = "inferred"      # 由 Agent 从上下文补入（--jurisdiction）
+    prompt = ""
+    notice = ""
+    if required:
+        joined = "、".join(items)
+        notice = REGION_FALLBACK_NOTICE.format(items=joined)
+        if region_source == "missing":
+            prompt = REGION_PROMPT_TEMPLATE.format(items=joined)
+    return {
+        "region_required": required,
+        "region_source": region_source,
+        "region_items": items,
+        "region_prompt": prompt or None,
+        "region_fallback_notice": notice or None,
+        "jurisdiction": jurisdiction,
+    }
 
 
 def _match_terms(question: str, mapping: Dict[str, tuple]) -> List[str]:
@@ -351,16 +437,23 @@ def _extract_entities(question: str, tax_types: List[str], taxpayer_types: List[
     return _uniq(entities)
 
 
-def build_profile(question: str, as_of: str = "", jurisdiction: str = "") -> Dict[str, Any]:
+def build_profile(question: str, as_of: str = "", jurisdiction: str = "",
+                  region_source: str = "") -> Dict[str, Any]:
     question = (question or "").strip()
     date_match = DATE_RE.search(question)
     tax_types = _extract_tax_types(question)
     taxpayer_types = _extract_taxpayer_types(question)
     incentives = _extract_incentives(question)
     out_of_scope = [term for term in OUT_OF_SCOPE_TERMS if term in question]
+    region = _region_meta(question, jurisdiction, region_source)
     return {
         "question": question,
-        "jurisdiction": _extract_jurisdiction(question, jurisdiction),
+        "jurisdiction": region["jurisdiction"],
+        "region_required": region["region_required"],
+        "region_source": region["region_source"],
+        "region_items": region["region_items"],
+        "region_prompt": region["region_prompt"],
+        "region_fallback_notice": region["region_fallback_notice"],
         "as_of": _norm_date(as_of or (date_match.group(1) if date_match else "")),
         "domain": _extract_domains(question, tax_types),
         "tax_types": tax_types,
@@ -397,6 +490,14 @@ def validate_profile(profile: Dict[str, Any]) -> List[str]:
         issues.append("tax_types 必须是数组（可为空，但字段要在）")
     if not isinstance(profile.get("taxpayer_types"), list):
         issues.append("taxpayer_types 必须是数组（可为空，但字段要在）")
+    # 属地识别（2026-12-14）：三档行为依据
+    if not isinstance(profile.get("region_required"), bool):
+        issues.append("region_required 必须是布尔值（是否属地事项）")
+    if profile.get("region_source") not in REGION_SOURCE_VALUES:
+        issues.append("region_source 必须是 explicit / inferred / missing 之一")
+    if profile.get("region_required") and profile.get("region_source") == "missing" \
+            and not str(profile.get("region_prompt") or "").strip():
+        issues.append("属地事项缺地域时必须给出 region_prompt（反问一次）")
     return issues
 
 
@@ -405,6 +506,9 @@ def main() -> int:
     parser.add_argument("--question", help="用户原始问题")
     parser.add_argument("--as-of", default="", help="截至日期 YYYY-MM-DD")
     parser.add_argument("--jurisdiction", default="", help="问题地域，如“北京市大兴区”")
+    parser.add_argument("--region-source", default="",
+                        choices=("",) + REGION_SOURCE_VALUES,
+                        help="地域来源：explicit=用户明说 / inferred=从上下文补 / missing=缺失（缺省自动判定）")
     parser.add_argument("--input", help="已有 profile JSON，校验并规范化")
     parser.add_argument("--out", help="运行目录（会话工作区）；与 --output 文件名一起用")
     parser.add_argument("--output", default="tax_question_profile.json",
@@ -421,7 +525,7 @@ def main() -> int:
     else:
         if not args.question:
             parser.error("必须提供 --question 或 --input")
-        profile = build_profile(args.question, args.as_of, args.jurisdiction)
+        profile = build_profile(args.question, args.as_of, args.jurisdiction, args.region_source)
 
     issues = validate_profile(profile)
     if issues:

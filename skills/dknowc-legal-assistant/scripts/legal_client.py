@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """深知法律助手 · 接口客户端。
 
-覆盖法律场景需要的检索接口：
+覆盖法律场景需要的 MaaS 接口：
 - 001 政策条件筛选  /policy-data/v1/policies/filter
 - 002 政策正文查询  /policy-data/v1/policy-contents/get
 - 003 政策历次版本  /policy-data/v1/policy-versions/query
@@ -54,12 +54,16 @@ def resolve_key() -> str:
 
 
 def _headers(api_key: str) -> Dict[str, str]:
+    """MaaS 请求统一头：#223 起统一走 attribution.build_maas_headers()。
+
+    含来源声明 X-Dknowc-Attribution、当前用户消息 X-MaaS-Message-Id、
+    本次逻辑工具调用 X-MaaS-Tool-Call-Id；attribution 不可用时不阻断请求。
+    """
     headers = {"api-key": api_key, "Content-Type": "application/json"}
     try:
-        from attribution import build_attribution_header, ATTRIBUTION_HEADER  # type: ignore
-        attr = build_attribution_header()
-        if attr:
-            headers[ATTRIBUTION_HEADER] = attr
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from attribution import build_maas_headers  # type: ignore
+        headers.update(build_maas_headers())
     except Exception:
         pass
     return headers

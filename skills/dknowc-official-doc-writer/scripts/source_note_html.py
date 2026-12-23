@@ -16,6 +16,7 @@ from pathlib import Path
 
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
+
 # 工作区根：dsh 场景通过环境变量 DKNWOC_WS_ROOT 指向会话工作区，未设置时回退到 cwd
 import os as _os
 _ws = _os.environ.get("DKNWOC_WS_ROOT")
@@ -31,15 +32,7 @@ SEARCH_RESULTS_DIR = WS_ROOT / "official-docs" / "search-results"
 
 
 def load_renderer():
-    # dsh：渲染内核抽离到插件内兄弟 skill「溯源核验报告生成器」（dk-trace-report）；
-    # 上游单 skill 形态下兄弟不存在，回退本目录文件、行为不变。
-    path = Path(__file__).resolve().parent.parent.parent / "dk-trace-report" / "scripts" / "render_trace_html.py"
-    if not path.exists():
-        path = Path(__file__).with_name("render_trace_html.py")
-    # dsh：内核模块间相互 import，需把内核目录注入 sys.path（兄弟目录形态）。
-    _kr = str(path.resolve().parent)
-    if _kr not in sys.path:
-        sys.path.insert(0, _kr)
+    path = Path(__file__).with_name("render_trace_html.py")
     spec = importlib.util.spec_from_file_location("dknowc_trace_renderer", path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"无法加载可信溯源报告模板: {path}")
@@ -295,6 +288,9 @@ def to_trace_payload(data: dict) -> tuple[dict, str, str]:
             doc_number = (first_value(item, "发文字号", "doc_number", "文号")
                           or matched.get("doc_number", ""))
             articles.append({
+                # 1.0.7 A4：透传真实文章 Id（无 URL 材料的内核指纹身份，不能用序号）
+                "文章Id": first_value(item, "文章Id", "articleId", "article_id", "docId", "doc_id"),
+                "article_id": first_value(item, "文章Id", "articleId", "article_id", "docId", "doc_id"),
                 "文章标题": material_name,
                 "文号": doc_number,
                 "来源": first_value(item, "source", "来源", "publisher", "发布或实施机构"),
@@ -368,6 +364,42 @@ def to_trace_payload(data: dict) -> tuple[dict, str, str]:
     return payload, title, answer
 
 
+
+# ── C3（1.0.7，2026-12-15）：编号映射只认内核 #citation-map ────────────────
+CITATION_MAP_RE = re.compile(r'<script type="application/json" id="citation-map">(.*?)</script>', re.S)
+
+
+def write_citation_map(rendered: str, output_html: Path) -> Path | None:
+    """从渲染结果里读内核 `#citation-map`（输入编号 → 报告可见编号）并落盘。
+
+    口径：**报告编号一律以内核为准**；本技能不再自算 mark→material 当报告编号。
+    缺失/结构异常时只提示、不阻断，也**不自算兜底**（宁缺不错）。
+    """
+    m = CITATION_MAP_RE.search(rendered or "")
+    if not m:
+        print("提示：报告内未找到 #citation-map（内核 <1.0.7？）；编号映射不可用，"
+              "本技能不自算兜底。", file=sys.stderr)
+        return None
+    try:
+        payload = json.loads(m.group(1))
+    except Exception as exc:
+        print(f"提示：#citation-map 解析失败（{exc}）；不阻断生成。", file=sys.stderr)
+        return None
+    mapping = payload.get("map") if isinstance(payload, dict) else None
+    if not isinstance(mapping, dict) or not mapping:
+        print("提示：#citation-map 结构异常（缺 map）；不阻断生成。", file=sys.stderr)
+        return None
+    map_path = INPUT_DIR / f"引用对照_{output_html.stem}_kernel-map.json"
+    map_path.write_text(json.dumps({
+        "source": "kernel#citation-map",
+        "kernel_version": payload.get("kernel_version", ""),
+        "note": payload.get("note", ""),
+        "map": mapping,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[GATE-PASS] citation-map: {len(mapping)} 条映射已落盘 {map_path}（编号口径以内核为准，本技能不再自算）")
+    return map_path
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="生成产出物 HTML（正文 / 溯源核验报告 / 知识专库 三页）")
     parser.add_argument("input", help="结构化可信溯源 JSON，必须位于 official-docs/input")
@@ -412,7 +444,18 @@ def main() -> None:
     rendered = renderer.render_html(payload, title, answer_override=answer, question_override=question,
                                     snapshot_enabled=SNAPSHOT_ENABLED)
     output_path.write_text(rendered, encoding="utf-8")
-    print(f"产出物 HTML（正文/溯源核验报告/知识专库 三页）已生成: {output_path}")
+    print(f"[GATE-PASS] source_note_html: 产出物 HTML（正文/溯源核验报告/知识专库 三页）已生成: {output_path}")
+    # C3：编号对照只从内核 #citation-map 取，删去自算报告编号的路径
+    write_citation_map(rendered, output_path)
+    # 标记语义边界：本标记只表示"HTML 生成成功（两轨门禁已按提交内容通过）"。
+    # 内核 1.0.3 起 self_check 由 require_complete 硬闸把关（缺失/缺项/散文 → exit 15，
+    # 根本走不到这里），故下面的兜底提示在当前内核下应不会触发；保留以防配置放宽
+    # （require_complete=false）后标记被误读作"AI 验收已通过"。
+    sc = data.get("self_check") or {}
+    filled = isinstance(sc, dict) and any(str(v).strip() for v in sc.values())
+    if not filled:
+        print("提示：溯源 JSON 未填写 self_check（AI 验收未提交）——"
+              "正式交付前应完成五项结构化自检并回填后重渲染。", file=sys.stderr)
 
 
 if __name__ == "__main__":

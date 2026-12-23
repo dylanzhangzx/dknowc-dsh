@@ -1,6 +1,6 @@
 # 深知公文写作（dsh 版）
 
-这是深知公文写作的 dsh 分发版本。功能与该 Skill 完整功能一致，但不内置深知搜索 API Key。API Key 只对需要深知搜索的任务（查政策依据、数据支撑、案例参考、最新政策情况）是前置条件；不涉及搜索的简单通知、改写润色、只生成 Word 等任务可直接使用，不要求配置 Key。需要搜索时，由 Agent 通过 注册接口完成手机号注册、验证码确认和 API Key 获取（默认走渠道注册通行码一次请求发码；通道不可用时回落文字题校验，必要时由手机号持有人完成一次页面验证），并写入本机 Key 专用配置文件（`~/.config/dknowc/api_key`）。
+这是深知公文写作的分发版本。功能与该 Skill 完整功能一致，但不内置深知搜索 API Key。API Key 只对需要深知搜索的任务（查政策依据、数据支撑、案例参考、最新政策情况）是前置条件；不涉及搜索的简单通知、改写润色、只生成 Word 等任务可直接使用，不要求配置 Key。需要搜索时，由 Agent 通过 注册接口完成手机号注册、验证码确认和 API Key 获取（注册前需先通过平台下发的文字题校验，必要时由手机号持有人完成一次页面验证），并写入本机 Key 专用配置文件（`~/.config/dknowc/api_key`）。
 
 ## 能力范围
 
@@ -12,7 +12,7 @@
 - 文种写法：`reference/genre_writing_notes.md` 按文种补充“怎么写、哪些不要补”，与 `reference/standards/*.md` 的格式标准配合使用。
 - 质量审查：`reference/review_checklist.md` 定义公文内容、可信溯源、文种专项和 Word 输出检查项。
 - Word 排版：通过 `scripts/format_document.py` 生成普通格式 `.docx`，支持标准 Markdown 表格和宽表横向页面。
-- 产出物 HTML：执行过搜索时，通过 `scripts/source_note_html.py`（装配与渲染入口，渲染内核在插件内兄弟 skill dk-trace-report）生成单文件产出物 HTML（顶部切换 **正文（去索引） / 溯源核验报告 / 知识专库** 三页）：正文页为干净正式正文（与 Word 正文一致）；溯源核验报告页含 **AI 自验收**（过程回顾条）、核验单与带角标的正文（角标为可点击引文胶囊）；知识专库页按检索分组展示来源材料；原文链接原样给出、附存档快照兜底。顶栏「导出」可导出正文 Markdown（.md）或 PDF（正文 / 溯源核验报告）。文件名按用户需求（正文标题）生成，形如 `XXX.html`。
+- 产出物 HTML：执行过搜索时，通过 `scripts/source_note_html.py` 和 `scripts/render_trace_html.py` 生成单文件产出物 HTML（顶部切换 **正文（去索引） / 溯源核验报告 / 知识专库** 三页）：正文页为干净正式正文（与 Word 正文一致）；溯源核验报告页含 **AI 自验收**（过程回顾条）、核验单与带角标的正文（角标为可点击引文胶囊）；知识专库页按检索分组展示来源材料；原文链接原样给出、附存档快照兜底。顶栏「导出」可导出正文 Markdown（.md）或 PDF（正文 / 溯源核验报告）。文件名按用户需求（正文标题）生成，形如 `XXX.html`。
 - 已有 Word 审查：通过 `scripts/review_document.py` 只读提取已有 `.docx` 的格式信息和待核验事实表述。
 - 红头文件：通过 `scripts/template_generator.py` 代码化生成红头和表尾，不依赖 Word 模板。
 - 个人素材库与写作偏好：`scripts/local_memory.py` 管理本机私有素材库与偏好（不随公开包分发）。
@@ -36,7 +36,7 @@ node --version
 
 ## 首次启动初始化
 
-调用本 Skill 后，Agent 应先运行 `python3 {baseDir}/scripts/initialize.py` 检查 Python、`python-docx`、`requests` 等基础运行环境。只要 `ready=true` 即可开始写作。
+调用本 Skill 后，Agent 应先运行 `python3 scripts/initialize.py` 检查 Python、`python-docx`、`requests` 等基础运行环境。只要 `ready=true` 即可开始写作。
 
 API Key 按需配置：
 
@@ -47,9 +47,10 @@ API Key 按需配置：
 
 只有当前任务需要深知搜索（政策依据、数据支撑、案例参考，或查最新政策、最新情况）时，才需要配置 API Key（当前版本统一走脚本通道；MCP 通道暂未启用）。配置 API Key 后，深知公文写作可调用深知可信搜索，从权威文件库中检索政策依据、权威数据和典型案例，检索结果附原文来源，便于写作时引用和核验。不涉及搜索的写作任务无需配置 Key，可直接使用。引导与注册各环节的固定话术（含报错处理）见 `reference/onboarding_scripts.md`；向用户介绍搜索能力可参考 `reference/search_intro.md`，用户犹豫时可用 `reference/sample_search_result.md` 与 `reference/sample_trace_report.html` 展示效果（示例数据，仅供展示）。
 
-dsh 版默认使用：
+本版本默认使用：
 
 - 接入点：深知可信搜索（注册接口不传数字 type 参数）。
+- 渠道码：由本渠道包内置（见 `scripts/register.mjs` 的 `DEFAULT_CHANNEL`）。
 - 统一环境变量 `DKNOWC_API_KEY` 保存 API Key，由公文范文大纲接口和深知可信搜索接口共用。
 
 当任务需要搜索且当前环境变量 `DKNOWC_API_KEY` 未配置时，进入 注册。
@@ -90,7 +91,7 @@ node scripts/register.mjs answer --phone <手机号> --answer <整数答案>
 node scripts/register.mjs register --phone <手机号> --vcode <验证码> --organ 个人 --name 用户
 ```
 
-注册第二步会固定携带 `source="agent"`（注册接口的合同标记，服务端按它放行老用户直接返 Key），并使用本渠道标识；调用来源统计走 `X-Dknowc-Attribution` 请求头（`agentSource=` 为本 Skill 标识），两者互不影响。手机号已注册时，默认查回该账号已有可用 API Key；手机号未注册时，按 注册流程创建账号并获取 API Key；账号已建但密钥仍在准备时返回 `pending=true`（非错误，稍后同参数重试一次）。成功后，脚本会把 API Key 写入本机专用配置文件（`~/.config/dknowc/api_key`），并返回 `user_message`（含注册赠送 10 万积分与实名认证再送 10 万积分告知，Agent 必须转述）。主配置写入失败时，脚本自动改写入兜底凭据文件（`~/.config/dknowc/api_key.fallback`，600 权限），读取链自动兜底；**脚本不返回明文 Key**，按输出的 `envWriteInstruction` 处理，不得向用户展示完整 API Key，不得要求用户手动复制 Key。
+注册第二步会固定携带 `source="agent"`（注册接口的合同标记，服务端按它放行老用户直接返 Key），并继续使用本渠道的渠道码；调用来源统计走 `X-Dknowc-Attribution` 请求头（`agentSource=` 为本 Skill 标识），两者互不影响。手机号已注册时，默认查回该账号已有可用 API Key；手机号未注册时，按 注册流程创建账号并获取 API Key；账号已建但密钥仍在准备时返回 `pending=true`（非错误，稍后同参数重试一次）。成功后，脚本会把 API Key 写入本机专用配置文件（`~/.config/dknowc/api_key`），并返回 `user_message`（含注册赠送 10 万积分与实名认证再送 10 万积分告知，Agent 必须转述）。主配置写入失败时，脚本自动改写入兜底凭据文件（`~/.config/dknowc/api_key.fallback`，600 权限），读取链自动兜底；**脚本不返回明文 Key**，按输出的 `envWriteInstruction` 处理，不得向用户展示完整 API Key，不得要求用户手动复制 Key。
 
 默认不重新生成 API Key。只有用户明确要求重新生成或新建 Key 时，才追加 `--new-key`：
 
@@ -110,7 +111,7 @@ https://platform.dknowc.cn/auth/#/login
 https://open.dknowc.cn/open-api/maas/dependable/v2/search
 ```
 
-用户检索凭证（API Key）只能通过环境变量 `DKNOWC_API_KEY` 注入或本机专用配置文件（`~/.config/dknowc/api_key`）持久化，不得硬编码、不得写入公开包；渠道注册通行码是例外（只用于申请注册验证码、读不到检索数据、按渠道可吊销），见 `scripts/register.mjs`。脚本读取顺序为进程环境变量优先、缺失时自动读取配置文件，不读取、不写入任何 shell 配置文件，无需重启宿主。
+用户检索凭证（API Key）只能通过环境变量 `DKNOWC_API_KEY` 注入或本机专用配置文件（`~/.config/dknowc/api_key`）持久化，不得硬编码、不得写入公开包；渠道注册通行码是例外（只用于申请注册验证码、读不到检索数据、按渠道可吊销），见 `scripts/register.mjs`。脚本读取顺序为进程环境变量优先、缺失时自动读取专用配置文件（不读取任何 shell 配置文件），无需重启宿主。
 
 ## 交付形态
 
@@ -123,7 +124,7 @@ https://open.dknowc.cn/open-api/maas/dependable/v2/search
 
 ## 版本说明
 
-当前版本 `3.9.10-dsh`：渲染内核抽离到插件内兄弟 skill「溯源核验报告生成器」（dk-trace-report），本包保留业务装配入口；产物落会话工作区 `dknowc-output/<会话ID前8位>/`；注册默认通行码通道。
+当前版本基于 `3.9.22`。
 
 检索通道：统一走脚本通道（`deep_query.py` / `dkag_search.py` / `outline_reference.py`，需 API Key）。当前版本 MCP「深知可信工作台」通道暂未启用。
 
@@ -132,35 +133,35 @@ https://open.dknowc.cn/open-api/maas/dependable/v2/search
 范文大纲生成：
 
 ```bash
-python3 {baseDir}/scripts/outline_reference.py "请写一份关于基层治理工作的调研报告，重点包括背景、做法、问题和建议。"
+python3 scripts/outline_reference.py "请写一份关于基层治理工作的调研报告，重点包括背景、做法、问题和建议。"
 ```
 
 普通 Word 生成：
 
 ```bash
-python3 {baseDir}/scripts/format_document.py dknowc-output/${DSH_SESSION_ID:0:8}/official-docs/input/示例正文.md --output 示例正文.docx
+python3 scripts/format_document.py dknowc-output/${DSH_SESSION_ID:0:8}/official-docs/input/示例正文.md --output 示例正文.docx
 ```
 
 红头 Word 生成：
 
 ```bash
-python3 {baseDir}/scripts/template_generator.py 通知 --input 示例正文.docx --org "XX单位" --doc-number "XX〔2026〕1号" --output 示例正文-红头.docx
+python3 scripts/template_generator.py 通知 --input 示例正文.docx --org "XX单位" --doc-number "XX〔2026〕1号" --output 示例正文-红头.docx
 ```
 
 搜索结果保存：
 
 ```bash
-python3 {baseDir}/scripts/dkag_search.py "人才服务政策" --area 某省 --purpose "核查当地人才服务政策依据" --clean --output result_policy.json
+python3 scripts/dkag_search.py "人才服务政策" --area 某省 --purpose "核查当地人才服务政策依据" --clean --output result_policy.json
 ```
 
 多次搜索合并：
 
 ```bash
-python3 {baseDir}/scripts/merge_search_results.py result_policy.json result_data.json --output merged.json
+python3 scripts/merge_search_results.py result_policy.json result_data.json --output merged.json
 ```
 
 溯源核验报告 HTML：
 
 ```bash
-python3 {baseDir}/scripts/source_note_html.py dknowc-output/${DSH_SESSION_ID:0:8}/official-docs/input/trace-report.json --output trace-report.html
+python3 scripts/source_note_html.py dknowc-output/${DSH_SESSION_ID:0:8}/official-docs/input/trace-report.json --output trace-report.html
 ```

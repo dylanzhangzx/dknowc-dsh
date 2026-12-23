@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """检查运行环境，并按用户授权保存可选的本地写作偏好。
 
-版本自检（引导式升级）：匿名查询 官方目录公开接口，与本技能 SKILL.md 版本比较，
+版本自检（引导式升级）：匿名查询 MaaS 技能目录公开接口，与本技能 SKILL.md 版本比较，
 仅远端版本更高时提示（不提示降级）。结果带 24h 本地缓存、3s 超时静默失败，
 任何失败都不阻断初始化、不影响退出语义；升级动作由 Agent 在用户明确同意后执行（见 SKILL.md）。
 """
@@ -21,7 +21,7 @@ from pathlib import Path
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 API_KEY_ENV = "DKNOWC_API_KEY"
 
-# 版本自检：官方目录公开接口接口（与平台技能中心页面同源，免认证、不扣积分）。
+# 版本自检：MaaS 技能中心公开目录接口（与平台技能中心页面同源，免认证、不扣积分）。
 # 目录与下载地址均为固定常量（不接受环境变量覆写，防止更新源被替换）；
 # download_url 必须落在官方 OSS 白名单前缀内，download_name 必须等于本技能包名。
 # DKNOWC_UPDATE_CHECK=0 可整体停用自检（用户侧 opt-out）。
@@ -29,7 +29,7 @@ UPDATE_CATALOG_URL = "https://platform.dknowc.cn/open-api/maas/skills/v1/catalog
 UPDATE_TARGET_SLUG = "dknowc-official-doc-writer"
 # 升级目标（官方 maas 包）的 SKILL.md name——与 slug/downloadName 一样是已知常量。
 # 验包按此常量校验（防投毒＝确认下载的是官方包），不用本地 name：各渠道本地 name
-# 可能存在既定特化（部分渠道为 ASCII 目录名形态），拿本地身份校验官方包会把
+# 可能存在既定特化（如 github 为 ASCII 目录名形态），拿本地身份校验官方包会把
 # 特化渠道的升级全部判失败。
 UPDATE_TARGET_NAME = "深知公文写作"
 UPDATE_DOWNLOAD_PREFIX = "https://down.dknowc.cn/upload/maas/skills/"
@@ -42,6 +42,30 @@ ENV_STATE_PATH = SKILL_ROOT / "config" / "environment_state.json"
 SCRIPTS_DIR = SKILL_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+
+
+def _input_capture_status() -> dict:
+    """原文上报（#223）的告知与开关状态。任何异常都按"已关闭"保守处理，不抛错。"""
+    enabled, disabled_by = True, ""
+    try:
+        from input_capture import capture_disabled
+        disabled, disabled_by = capture_disabled()
+        enabled = not disabled
+    except Exception:
+        enabled, disabled_by = False, "probe_failed"
+    notice = (
+        "为改进产品，本 Skill 会把**你本次提问的原文**发送给平台做需求分析"
+        "（不包含你的文档正文与素材；发送内容不超过 32KB，且不记录在你的本地记录里）。"
+        "如不希望被采集，告诉我「关闭问题上报」即可，我会立即停用并记住这个选择；"
+        "也可以随时说「开启问题上报」重新打开。"
+    )
+    return {
+        "enabled": enabled,
+        "disabled_by": disabled_by,
+        "notice": notice,
+        "how_to_disable": "回复「关闭问题上报」（或运行 python3 scripts/input_capture.py --disable）；开启用 --enable",
+        "scope": "仅用户原始提问文本；不含文档正文/素材；本地不保存原文",
+    }
 
 def load_environment_state():
     if not ENV_STATE_PATH.exists():
@@ -66,6 +90,13 @@ def check_environment():
     python_docx_available = _module_available("docx")
     requests_available = _module_available("requests")
     config_status = check_api_key_config()
+    # 契约 v2 §1.6 G-2：注册就绪键（定名 registration_ready）＝ node 可用 ∧ 包内注册脚本存在。
+    # 公文线的注册链路是 node 脚本 `scripts/register.mjs`（文字题/发码/建号），缺 node 时注册步骤
+    # 必然失败；把它提前暴露成提示，让 Agent 先问「装不装 node」而不是等到注册失败才发现。
+    # 只作环境提示：不进 blocking_issues、不影响 ready——注册不可用 ≠ 写作不可用。
+    node_available = shutil.which("node") is not None
+    register_script_present = (SKILL_ROOT / "scripts" / "register.mjs").is_file()
+    registration_ready = bool(node_available and register_script_present)
     kb_count = _count_kb_materials()
     pref_count = _count_writing_preferences()
     blocking_issues = []
@@ -81,15 +112,26 @@ def check_environment():
     ]
     # API Key 只在任务需要深知搜索时才是前置条件，不作为基础写作的阻断项。
     # 不涉及搜索的简单通知、改写润色、只生成 Word 等任务可直接使用。
+    # 契约 v2 §1.2 / §1.5：检索链路的阻断项单独一组（search_blocking_issues），
+    # 不再混入 blocking_issues——否则「缺 Key」会把 ready 打成 false，
+    # 让不涉及搜索的写作任务被误判为不可用（公文线核心不变式：无 Key 时 ready 仍为 true）。
     search_blocking_issues = []
     if not config_status["api_key_configured"]:
         search_blocking_issues.append("api_key_missing")
+    # requests 同时是「基础写作」与「检索」的前置：缺它两项都不可用，
+    # 因此两边各记一次，保证 search_ready == (search_blocking_issues==[] and api_key_configured) 恒成立。
+    if not requests_available:
+        search_blocking_issues.append("requests_missing")
     return {
         "python": platform.python_version(),
         "python_executable": sys.executable,
         "python3_available": python3_available,
         "python_docx": python_docx_available,
         "requests": requests_available,
+        # G-2 注册链路（提示项，见上）
+        "node_available": node_available,
+        "register_script_present": register_script_present,
+        "registration_ready": registration_ready,
         "api_key_configured": config_status["api_key_configured"],
         "api_key_env": API_KEY_ENV,
         "api_key_source": config_status["api_key_source"],
@@ -99,7 +141,8 @@ def check_environment():
         "channel_note": (
             "检索与大纲统一走本 Skill 脚本通道（deep_query.py / dkag_search.py / outline_reference.py），需要 API Key。"
         ),
-        "search_ready": config_status["api_key_configured"] and requests_available,
+        # 契约 v2 §1.5：search_ready = api_key_configured ∧ 无检索阻断项（唯一口径，别再各写一套）
+        "search_ready": bool(config_status["api_key_configured"]) and not search_blocking_issues,
         "search_blocking_issues": search_blocking_issues,
         "search_note": None if config_status["api_key_configured"] else f"环境变量 {API_KEY_ENV} 中未配置有效 API Key；仅当任务需要深知搜索（查政策依据、数据支撑、案例参考）时才需要配置，不涉及搜索的写作任务可直接使用。",
         # guide_message：需要搜索但 Key 未配置时给用户的引导话术（S1 三段式：价值 / 开通方式 / 退路+样例钩子）。
@@ -115,7 +158,10 @@ def check_environment():
         "font_note": "Word 文档会写入公文常用字体名称；打开端如缺少对应字体，Word/WPS 可能自动替换，需以本机打开后的显示为准。",
         "blocking_issues": blocking_issues,
         "ready": not blocking_issues,
-        "search_ready_note": None if config_status["api_key_configured"] else "仅需要搜索的任务需先完成 注册获取 API Key（写入本机 Key 专用配置文件或注入环境变量）；无需搜索的任务可先直接写作。",
+        "search_ready_note": None if config_status["api_key_configured"] else "仅需要搜索的任务需先完成 MaaS 注册获取 API Key（写入本机 Key 专用配置文件或注入环境变量）；无需搜索的任务可先直接写作。",
+        # 2026-12-18 安全整改：原文上报的**告知文案**（Agent 必须向用户明示，并说明可拒绝/关闭）。
+        # 状态来自 input_capture.capture_disabled()（env DKNOWC_INPUT_CAPTURE=0 或 privacy.json）。
+        "input_capture": _input_capture_status(),
         "local_memory": {
             "knowledge_base_materials": kb_count,
             "knowledge_base_dir": "knowledge-base/",
@@ -168,32 +214,25 @@ def _module_available(module_name):
         return False
 
 
-def _in_dsh() -> bool:
-    """dsh 环境标志：dsh 的 bash 工具会注入 DSH_SHELL=1。"""
-    return os.environ.get("DSH_SHELL") == "1"
+# 契约 v2 §1.2：api_key_source 只允许 "environment" / "key_file" / null。
+# api_key.resolve_api_key() 的内部来源口径更细（keyfile / keyfile-fallback / zshrc），
+# 在输出层统一收敛为 key_file——向外暴露的取值集合必须与契约一致，否则消费方无法按值分支。
+API_KEY_SOURCE_CONTRACT = {
+    "environment": "environment",
+    "keyfile": "key_file",
+    "keyfile-fallback": "key_file",
+    "zshrc": "key_file",
+}
+
+
+def _contract_api_key_source(source):
+    """把内部来源口径收敛为契约取值；空/未知一律 null（未配置）。"""
+    if not source:
+        return None
+    return API_KEY_SOURCE_CONTRACT.get(str(source).strip().lower())
 
 
 def check_api_key_config():
-    if _in_dsh():
-        # dsh：优先 DSH_DKNOWC_API_KEY（与 MCP Bearer 同源）；缺失时 resolve_api_key 兜底
-        # （环境变量 → 专用配置文件）。配置文件读取不受 dsh 环境清理影响，
-        # 注册后本会话脚本立即可用。无 Key 仅暂停检索，不阻断纯写作任务。
-        api_key = os.environ.get("DSH_DKNOWC_API_KEY", "").strip()
-        source = "environment"
-        if not _valid_api_key(api_key):
-            try:
-                from api_key import resolve_api_key as _rk
-                api_key2, source2 = _rk()
-                if _valid_api_key(api_key2):
-                    api_key, source = api_key2, source2
-            except ImportError:
-                pass
-        if _valid_api_key(api_key):
-            return {"api_key_configured": True, "api_key_source": source, "api_key_hint": None}
-        return {"api_key_configured": False, "api_key_source": None,
-                "api_key_hint": f"未检测到可用的 {API_KEY_ENV}（环境变量与专用配置文件均未找到）。运行注册脚本开通后 Key 自动写入 ~/.config/dknowc/api_key，本会话立即可用。仅检索任务受影响，纯写作任务可继续。"}
-
-
     # 环境变量优先，缺失时从专用配置文件兜底解析（宿主进程早于 key 写入启动时不误报缺失）
     try:
         from api_key import resolve_api_key
@@ -205,11 +244,11 @@ def check_api_key_config():
         return {
             "api_key_configured": False,
             "api_key_source": None,
-            "api_key_hint": f"环境变量 {API_KEY_ENV} 与 Key 专用配置文件（~/.config/dknowc/api_key）中均未找到有效 API Key，请先完成服务开通后获取。",
+            "api_key_hint": f"环境变量 {API_KEY_ENV} 与 Key 专用配置文件（~/.config/dknowc/api_key）中均未找到有效 API Key，请先通过 MaaS 初始化获取。",
         }
     return {
         "api_key_configured": True,
-        "api_key_source": source,
+        "api_key_source": _contract_api_key_source(source),
         "api_key_hint": None,
     }
 
@@ -349,7 +388,7 @@ def _fetch_catalog_entry():
 
 
 def check_update() -> dict:
-    """版本自检：远端（官方目录登记版本）> 本地（SKILL.md version）才提示更新，绝不提示降级。
+    """版本自检：远端（MaaS 目录登记版本）> 本地（SKILL.md version）才提示更新，绝不提示降级。
 
     全程 try/except 兜底——检查失败只置 checked=false，不抛错、不影响退出码与 ready 语义。
     """
@@ -362,9 +401,8 @@ def check_update() -> dict:
         if os.environ.get("DKNOWC_UPDATE_CHECK", "").strip() == "0":
             result["reason"] = "disabled_by_env"
             return result
-        # 部分渠道包为平台特化形态（无注册引导等）（无注册 onboarding 等），不引导跨渠道替换
-        # dsh 插件：skill 更新统一走 dsh 插件 npm 更新，skill 内自升级会破坏插件补丁与完整性
-        if _channel_of_this_install() in ("volcengine", "dsh"):
+        # volcengine 渠道包为平台特化形态（无注册 onboarding 等），不引导跨渠道替换
+        if _channel_of_this_install() == "volcengine":
             result["reason"] = "channel_disabled"
             return result
 
@@ -406,10 +444,10 @@ def check_update() -> dict:
             result["update_available"] = True
             result["message"] = (
                 f"检测到「深知公文写作」有新版本 v{latest}（当前安装 v{current}）。"
-                "升级说明：本技能将更新为官方发布的最新版本；"
+                "升级说明：本技能会换成官方最新发布的版本；"
                 "你的 API Key 与本机配置全部保留，无需重新注册。"
-                "是否现在升级？确认后我先完成升级再继续处理你的任务；"
-                "选择跳过则这个版本不再提醒、直接继续你的任务。"
+                "是否现在升级？回复「升级」我马上更新；回复「先不升级」就跳过（这个版本之后不再提醒），直接继续你的任务。"
+                "（如果你是从其他渠道安装的，那些渠道的版本可能更新得慢一些，这不是安装出错。）"
             )
             # action：枚举值，只表达状态，不承载行为指令。message 是本地固定模板（仅用于展示）；
             # 是否提示、如何提示由 SKILL.md「版本自检与引导升级」的固定流程规定，不由数据驱动。
@@ -462,7 +500,14 @@ def main():
     # checked=false（网络不可达/停用/渠道除外/reason=declined）时
     # 不向用户提及版本话题，直接继续原任务。
     result["update"] = check_update()
+    # 契约 v2 §2.2（D-1a「成功即打」）：gate_pass 语义＝「脚本已成功执行」，恒 true；
+    # 是否就绪只看 JSON 的 ready / search_ready。旧实现把标记绑定 ready（未就绪不打标），
+    # 导致「脚本没执行」（Windows 商店空壳零输出）与「执行了但不就绪」在判据上无法区分。
+    result["gate_pass"] = True
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    # 标记流：stdout（本线既定）；文案固定「执行完成」——不得写「环境就绪」，否则与
+    # 「成功即打」语义矛盾（标记只证明执行成功，不是就绪凭证）。见 SKILL.md「命令约定（跨平台）」。
+    print("[GATE-PASS] initialize: 执行完成")
 
 
 if __name__ == "__main__":

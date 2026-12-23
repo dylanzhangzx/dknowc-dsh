@@ -31,14 +31,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import calc_legal
-# dsh：内核抽离到插件内兄弟 skill「溯源核验报告生成器」（dk-trace-report），
-# 此处注入其 scripts 目录到 sys.path；上游单 skill 形态下目录不存在、行为不变。
-import sys as _sys
-from pathlib import Path as _Path
-_KERNEL_DIR = _Path(__file__).resolve().parent.parent.parent / "dk-trace-report" / "scripts"
-if _KERNEL_DIR.is_dir():
-    _sys.path.insert(0, str(_KERNEL_DIR))
-
 import trust_digest
 from calc_period import build_result as calc_build_result
 from calc_period import parse_date, parse_decimal, parse_rate
@@ -441,7 +433,10 @@ def main() -> int:
         parser.error(str(exc))
     out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0 if result["verdict"] == "pass" else 1
+    if result["verdict"] == "pass":
+        print("[GATE-PASS] verify_claims 结论台账校验通过", file=sys.stderr)
+        return 0
+    return 1
 
 
 if __name__ == "__main__":

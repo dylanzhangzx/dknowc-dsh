@@ -29,8 +29,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
-from run_paths import (RunPathError, SKILL_ROOT, is_within, resolve_input_path,
-                       resolve_run_dir)
+from run_paths import (RunPathError, SKILL_ROOT, resolve_input_path,
+                       resolve_output_path, resolve_run_dir)
 
 
 def first_str(*values: Any) -> str:
@@ -97,6 +97,10 @@ def find_merged_articles(payload: Any) -> List[Dict[str, Any]]:
 def map_merged_article(item: Dict[str, Any]) -> Dict[str, Any]:
     """单篇文章（接口形态）→ 通用材料。只改包装，不改内容。"""
     number = item.get("编号") or item.get("index") or item.get("idx") or item.get("角标")
+    # 1.0.7（rev6）：把检索返回的**真实文章Id**透传进 report_input。它与「编号/角标」是两回事：
+    # 编号是展示序号（会被重排），文章Id 是稳定身份，指纹在无 URL 时要靠它区分证据。
+    article_id = first_str(item.get("文章Id"), item.get("articleId"), item.get("article_id"),
+                           item.get("docId"), item.get("doc_id"), item.get("id"))
     doc_number = first_str(item.get("文号"), item.get("发文字号"), item.get("writtenText"),
                            item.get("doc_number"))
     material: Dict[str, Any] = {
@@ -117,6 +121,8 @@ def map_merged_article(item: Dict[str, Any]) -> Dict[str, Any]:
     }
     if number not in (None, "", []):
         material["编号"] = number
+    if article_id:
+        material["文章Id"] = article_id
     paragraphs = item.get("段落") or item.get("paragraphs")
     if isinstance(paragraphs, list) and paragraphs:
         material["段落"] = paragraphs
@@ -156,6 +162,10 @@ def map_assembly_material(item: Dict[str, Any], used: bool = True) -> Dict[str, 
         material["已引用"] = False
     if item.get("编号") not in (None, "", []):
         material["编号"] = item.get("编号")
+    _aid = first_str(item.get("文章Id"), item.get("articleId"), item.get("article_id"),
+                     item.get("docId"), item.get("doc_id"))
+    if _aid:
+        material["文章Id"] = _aid
     return {k: v for k, v in material.items() if v not in (None, "")}
 
 
@@ -305,20 +315,17 @@ def main() -> int:
     if args.stage:
         payload["stage"] = args.stage
 
-    # 中间产物允许覆盖同名（每次重新生成 input.json），不做 _v2 另存
+    # 中间产物允许覆盖同名（每次重新生成 input.json），不做 _v2 另存。
+    # 1.0.8（S9）：输出路径统一走 run_paths.resolve_output_path——必须落在 run 目录内
+    # （无 --run 时落在当前目录内），逃逸拒绝；此前本文件自带一份解析，与渲染器同型可逃逸。
     output_name = args.output or "input.json"
-    raw_output = Path(output_name).expanduser()
-    if raw_output.is_absolute():
-        output = raw_output.resolve()
-    elif run_dir is not None:
-        output = (run_dir / raw_output).resolve()
-    else:
+    if run_dir is None and not Path(output_name).expanduser().is_absolute():
         print("错误：相对 --output 必须同时用 --run 指定运行目录", file=sys.stderr)
         return 2
-    if output.suffix.lower() != ".json":
-        output = output.with_suffix(".json")
-    if output == SKILL_ROOT or is_within(output, SKILL_ROOT):
-        print(f"错误：产物不能写入 Skill 安装目录：{output}", file=sys.stderr)
+    try:
+        output = resolve_output_path(output_name, run_dir, {".json"}, ".json", "input.json")
+    except RunPathError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
         return 2
 
     output.parent.mkdir(parents=True, exist_ok=True)

@@ -18,6 +18,15 @@ from typing import Optional
 
 import requests
 
+from region_gate import normalize_region, RegionInputError  # noqa: E402
+
+# #223：一次逻辑工具调用一个 toolCallId（脚本级单例，重试复用同一个 ID）
+try:
+    from attribution import new_tool_call_id as _new_tool_call_id
+    _TOOL_CALL_ID = _new_tool_call_id()
+except Exception:
+    _TOOL_CALL_ID = ""
+
 # ========== DKAG 搜索限制配置 ==========
 # 本 skill 专门处理公文写作场景
 
@@ -32,6 +41,7 @@ QUERY_TOO_SHORT_ERROR = f"错误：查询关键词过短，最少需要 {MIN_QUE
 
 # API Key 与搜索结果路径
 SKILL_ROOT = Path(__file__).resolve().parent.parent
+
 # 工作区根：dsh 场景通过环境变量 DKNWOC_WS_ROOT 指向会话工作区，未设置时回退到 cwd
 import os as _os
 _ws = _os.environ.get("DKNWOC_WS_ROOT")
@@ -41,7 +51,6 @@ if not _ws:
     _sid = _os.environ.get("DSH_SESSION_ID", "")
     _ws = str(Path(_os.getcwd()) / "dknowc-output" / (_sid[:8] if _sid else "_default"))
 WS_ROOT = Path(_ws).resolve()
-
 API_KEY_ENV = "DKNOWC_API_KEY"
 DEFAULT_BASE_URL = "https://open.dknowc.cn/open-api/maas/dependable/v2/search"
 SEARCH_RESULTS_DIR = WS_ROOT / "official-docs" / "search-results"
@@ -67,7 +76,16 @@ def normalize_time_filter(time: Optional[str]) -> Optional[str]:
     value = time.strip()
     if not value:
         return None
-    if re.search(r'\d{4}\s*[-~—–至到]\s*\d{4}', value):
+    # 2026-12-10 口径统一：范围写法统一识别——同时覆盖「2023-2025」与「2023年-2025年 / 2023年至2025年」
+    # （此前正则不含「年」，`2023年-2025年` 会漏网直传接口，仍有 500 风险）。
+    if re.search(r'\d{4}\s*年?\s*[-~—–至到]\s*\d{4}', value):
+        # 2026-12-10 口径统一：范围写法接口敏感（历史实测 ret=500），保持「忽略该过滤」的既有行为不变，
+        # 但必须显式提示，避免用户以为已经按年份过滤。
+        print(
+            f"提示：--time 只支持单个时间点（如 2025年 / 2025年08月 / 2025年08月15日）；"
+            f"已忽略范围写法「{value}」，本次按不限时间检索。需要覆盖多年请拆成多次单年检索。",
+            file=sys.stderr,
+        )
         return None
     return value
 
@@ -506,7 +524,6 @@ def dkag_search(
     payload = {
         "query": query,
         "eff_time": [normalized_time] if normalized_time else [""],
-        "service_area": [area] if area else [""],
         "searchType": normalized_search_types or [DEFAULT_SEARCH_TYPE],
         "knowBase": True,
         "policy": policy,
@@ -517,6 +534,9 @@ def dkag_search(
         "filterPara": bool(filter_para),
         "queryTopArea": bool(query_top_area),
     }
+    if area:
+        # 统一口径（2026-12-14）：只有真实地名才带地域字段；全国/空 → 省略该字段
+        payload["service_area"] = [area]
 
     if normalized_search_channels:
         payload["searchChannel"] = normalized_search_channels
@@ -533,10 +553,8 @@ def dkag_search(
     # 来源声明（X-Dknowc-Attribution，仅统计用、不参与鉴权）：
     # 读包根 attribution.json + SKILL.md 的 version；读取失败不加头、不阻断请求。
     try:
-        from attribution import build_attribution_header, ATTRIBUTION_HEADER
-        _attr = build_attribution_header()
-        if _attr:
-            headers[ATTRIBUTION_HEADER] = _attr
+        from attribution import build_maas_headers
+        headers.update(build_maas_headers(tool_call_id=_TOOL_CALL_ID))
     except Exception:
         pass
 
@@ -636,7 +654,7 @@ def dkag_search(
         return {
             "error": True,
             "quota_exhausted": quota_exhausted,
-            "message": ("深知搜索积分已用尽，请到 官方管理平台实名认证再领积分或充值后重试"
+            "message": ("深知搜索积分已用尽，请到 MaaS 管理平台实名认证再领积分或充值后重试"
                         if quota_exhausted else
                         "请求失败：网络连接、代理或接口返回异常，请检查运行环境和 API Key"),
             "user_message": user_message_for_error(status_code=status_code, quota_exhausted=quota_exhausted),
@@ -661,8 +679,15 @@ def main():
         """
     )
     parser.add_argument("query", help="搜索关键词（支持完整句子）")
-    parser.add_argument("--area", help="用户所属地域（默认: 中国），如: 广东省、北京市")
-    parser.add_argument("--time", help="生效日期范围，如: 2026年、2025年08月、2025年08月15日")
+    parser.add_argument("--service-area", "--area", dest="service_area", default="",
+                        help="用户所属地域（统一入口，客户端单值）：中文地名如「广东省」「北京市」；短名自动归一；「全国/中国」按国家口径（省略）；不接受行政区划码/多值（exit 2）")
+    parser.add_argument(
+        "--time",
+        help="生效日期，只接受单个时间点：YYYY年（如 2026年）、YYYY年MM月（如 2025年08月）、"
+             "YYYY年MM月DD日（如 2025年08月15日）。不支持横杠/波浪线等范围写法"
+             "（如 2023-2025、2023年-2025年）——接口对范围敏感可能返回 500，脚本会忽略该过滤"
+             "（实际按不限时间检索）并提示；需要覆盖多年请拆成多次单年检索或省略 --time。",
+    )
     parser.add_argument("--purpose", help="搜索方案中的搜索目的，用于知识专库链接外显文字（内部字段，不向用户展示）")
     parser.add_argument("--api-key", help=f"API 密钥（可选，默认从环境变量 {API_KEY_ENV} 读取）")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出")
@@ -710,11 +735,17 @@ def main():
     parser.set_defaults(policy=True, filter_para=True)
     args = parser.parse_args()
 
+    try:
+        _region = normalize_region(getattr(args, "service_area", "") or "")
+    except RegionInputError as _exc:
+        print(f"[地域参数错误] {_exc}", file=sys.stderr)
+        raise SystemExit(2)
+
     # 调用搜索。配置缺失、API Key 缺失等启动阶段异常也输出为结构化 JSON，便于 Agent 稳定转述配置引导。
     try:
         result = dkag_search(
             query=args.query,
-            area=args.area,
+            area=_region,
             time=args.time,
             purpose=args.purpose,
             api_key=args.api_key,

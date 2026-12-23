@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """深知税务助手 · 接口客户端。
 
-覆盖税务场景需要的 平台接口（对外一律用产品名，不用内部代号）：
+覆盖税务场景需要的 MaaS 接口（对外一律用产品名，不用内部代号）：
 - 可信搜索接口 V2   /dependable/v2/search          主路：条款级语义召回
 - 政策条件筛选      /policy-data/v1/policies/filter
 - 政策正文          /policy-data/v1/policy-contents/get
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -27,6 +28,64 @@ POLICY_FILTER = BASE + "/policy-data/v1/policies/filter"
 POLICY_CONTENT = BASE + "/policy-data/v1/policy-contents/get"
 POLICY_VERSIONS = BASE + "/policy-data/v1/policy-versions/query"
 POLICY_DOWNLOAD = BASE + "/policy-data/v1/policy-contents/download"
+
+# ── 检索地域参数（2026-12-14 接口线实测契约）────────────────────────────────
+# 字段：JSON body 的 `service_area`，**数组**、**只允许一个**规范中文地名（如 ["北京市"]）；
+# 全国检索**省略该字段**（不要传 "全国"/"中华人民共和国"）。
+# 注意：它是「检索地域」而非硬过滤——传 ["北京市"] 仍会返回全国适用文件，
+# 调用方必须按每篇的「办理地域」把本地口径与全国适用分开呈现。
+# 全国类 token（与法律线 region_gate.NATIONAL_REGION_VALUES 对齐；这些一律「省略字段」）
+NATIONWIDE_AREA_TOKENS = {
+    "全国", "中国", "中华人民共和国", "国家", "国家层面", "中国大陆", "全国各地",
+    "大陆", "内地", "nationwide",
+}
+
+# 短名 → 规范中文地名（2026-12-14 统一口径：**原样拷自**
+# 深知法律助手 `scripts/region_gate.py` 的 REGION_SHORT_TO_FULL，不自写）
+REGION_SHORT_TO_FULL = {
+    "北京": "北京市", "上海": "上海市", "天津": "天津市", "重庆": "重庆市",
+    "河北": "河北省", "山西": "山西省", "内蒙古": "内蒙古自治区", "辽宁": "辽宁省",
+    "吉林": "吉林省", "黑龙江": "黑龙江省", "江苏": "江苏省", "浙江": "浙江省",
+    "安徽": "安徽省", "福建": "福建省", "江西": "江西省", "山东": "山东省",
+    "河南": "河南省", "湖北": "湖北省", "湖南": "湖南省", "广东": "广东省",
+    "广西": "广西壮族自治区", "海南": "海南省", "四川": "四川省", "贵州": "贵州省",
+    "云南": "云南省", "西藏": "西藏自治区", "陕西": "陕西省", "甘肃": "甘肃省",
+    "青海": "青海省", "宁夏": "宁夏回族自治区", "新疆": "新疆维吾尔自治区",
+    "香港": "香港特别行政区", "澳门": "澳门特别行政区", "台湾": "台湾省",
+}
+
+_CHINESE_PLACE_RE = re.compile(r"^[\u4e00-\u9fa5]{2,20}$")
+_MULTI_AREA_SEPS = (",", "，", "/", "、", "|")
+
+
+def _area_error(message: str) -> None:
+    print(f"错误：{message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def normalize_service_area(area: Optional[str]) -> Optional[str]:
+    """校验/归一化单地域参数（2026-12-14 统一规范，与可信搜索/PPT/办公 Skill 一致）。
+
+    - 空 → None（省略字段）
+    - 全国类 token → None（省略字段，**不传** "全国"）
+    - 行政区划码（110000 等）→ **exit 2**（接口会 200 但无效，不能让用户误以为已过滤）
+    - 多值分隔串 → **exit 2**（客户端只接受单值；多地域由上层分别请求）
+    - 短名（北京/内蒙古…）→ 规范中文地名（原样用法律线 34 项表）
+    - 非中文/格式不可识别 → **exit 2**
+    """
+    text = (area or "").strip()
+    if not text:
+        return None
+    if text.isdigit():
+        _area_error(f"请传地名（如“北京市”），不支持行政区划码：{text}")
+    if any(sep in text for sep in _MULTI_AREA_SEPS):
+        _area_error(f"只支持一个地域；多地域请分别请求后合并，不要一次传多个：{text}")
+    if text in NATIONWIDE_AREA_TOKENS:
+        return None
+    normalized = REGION_SHORT_TO_FULL.get(text, text)
+    if not _CHINESE_PLACE_RE.match(normalized):
+        _area_error(f"地域格式不可识别：{text}（请传规范中文地名，如“北京市”）")
+    return normalized
 
 
 class TaxApiError(RuntimeError):
@@ -52,15 +111,24 @@ def resolve_key() -> str:
     raise TaxApiError("auth", "缺少 DKNOWC_API_KEY；请配置环境变量或 ~/.config/dknowc/api_key", None)
 
 
-def _headers(api_key: str) -> Dict[str, str]:
+def _headers(api_key: str, tool_call_id: Optional[str] = None) -> Dict[str, str]:
+    """统一请求头：鉴权 + #223 原文上报头（X-MaaS-Message-Id / X-MaaS-Tool-Call-Id）+ 来源声明。
+
+    所有向深知 MaaS 发的业务请求都必须走这里（attribution.build_maas_headers）；
+    头构造失败只降级为「无声明」，绝不阻断业务请求。
+    """
     headers = {"api-key": api_key, "Content-Type": "application/json"}
     try:
-        from attribution import build_attribution_header, ATTRIBUTION_HEADER  # type: ignore
-        attr = build_attribution_header()
-        if attr:
-            headers[ATTRIBUTION_HEADER] = attr
+        from attribution import build_maas_headers  # type: ignore
+        headers.update(build_maas_headers(tool_call_id=tool_call_id))
     except Exception:
-        pass
+        try:
+            from attribution import build_attribution_header, ATTRIBUTION_HEADER  # type: ignore
+            attr = build_attribution_header()
+            if attr:
+                headers[ATTRIBUTION_HEADER] = attr
+        except Exception:
+            pass
     return headers
 
 
@@ -163,12 +231,22 @@ def get_full_text(file_id: str) -> Tuple[Dict[str, Any], str]:
     return content, download_text(url)
 
 
+VALIDITY_FILTER_QUERY_WORDS = ("现行", "最新", "还有效", "仍然有效", "有效期", "现行有效")
+
+
+def _wants_validity_filter(query: str) -> bool:
+    """查询是否明确在问「现行/最新」——只有这类才开服务端时效过滤（避免召回归零）。"""
+    text = str(query or "")
+    return any(word in text for word in VALIDITY_FILTER_QUERY_WORDS)
+
+
 def semantic_search(
     query: str,
     limit_articles: int = 10,
     segment_count: int = 8,
     material_length: int = 25000,
     service_area: Optional[str] = None,
+    validity_filter: Optional[bool] = None,
     policy_labels: Optional[List[str]] = None,
     search_channel: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -190,8 +268,14 @@ def semantic_search(
         # 数据权威性：返回"权威/非权威"，渲染层据此打来源徽标；字段很小，默认打开。
         "dataAuthority": True,
     }
-    if service_area:
-        payload["service_area"] = [service_area]
+    # 时效过滤（2026-12-15）：双轨——查询含「现行/最新/还有效…」时开 true 过滤失效文件；
+    # 其余查询保持 false（历史实测：true 时召回经常为 0，不能全开），失效文件由后置
+    # `版本状态` 标注 + 答案四件套兜底。
+    payload["validityFilter"] = bool(
+        _wants_validity_filter(query) if validity_filter is None else validity_filter)
+    area = normalize_service_area(service_area)
+    if area:  # 全国/非法值不传字段（传了会 200 但无效）
+        payload["service_area"] = [area]
     # 标签过滤（2026-11-05/06 实测）：只传叶子名不生效，必须完整路径；
     # 税务族 = 政策/主题标签/财政、金融、审计/税务；
     # 社保是另一个族 = 政策/主题标签/劳动、人事、监察/社会保障，不要与税务标签混用。
@@ -204,8 +288,12 @@ def semantic_search(
         payload["searchChannel"] = [search_channel]
     body = _post(SEARCH_ENDPOINT, payload)
     content = body.get("content") or {}
-    if (content.get("code") or 0) != 200:
-        raise TaxApiError("semantic-search", content.get("msg") or f"code={content.get('code')}", None, body)
+    # 契约：成功必须同时满足 HTTP 200 + ret==0 + content.code==200（三者缺一即失败）
+    if body.get("ret") != 0 or (content.get("code") or 0) != 200:
+        raise TaxApiError(
+            "semantic-search",
+            content.get("msg") or f"ret={body.get('ret')} code={content.get('code')}",
+            None, body)
     data = content.get("data") or {}
     articles = [x for x in (data.get("检索文章") or []) if isinstance(x, dict)]
     # 带标签检索 0 条时不静默降级重查：标签是调用方明确指定的范围限定，静默去掉

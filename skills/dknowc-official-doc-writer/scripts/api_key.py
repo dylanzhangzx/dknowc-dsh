@@ -5,15 +5,15 @@
 key 写入，或宿主安全更新后不再加载 shell 导出变量（实测持续
 读不到）。因此 Key 持久化统一落在本机专用配置文件（XDG 规范路径），脚本直读
 文件，避免误报缺失、触发不必要的手机号验证码引导，也免去"写完 key 必须重启
-的限制。读取顺序：进程环境变量（含 dsh 插件注入的 DSH_DKNOWC_API_KEY）→
-本机专用配置文件（主文件，写不进去时读同目录 api_key.fallback）。不读取、
-不写入任何 shell 配置文件；key 仅在本机解析并用于调用深知接口，不写入
+宿主"的限制。读取顺序：进程环境变量 → 专用配置文件（主文件 → 兜底文件）。**不再读取 ~/.zshrc**
+（2026-12-18 安全整改：取消历史密钥回退）。key 仅在本机解析并用于调用深知接口，不写入
 任何其他位置，不随公开包分发。
 """
 
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -71,4 +71,5 @@ def resolve_api_key() -> tuple[str, str]:
     if value:
         return value, "keyfile-fallback"
 
+    # 2026-12-18 安全整改：不再从 ~/.zshrc 回退读取历史密钥（仅环境变量 → 专用配置文件）。
     return "", ""

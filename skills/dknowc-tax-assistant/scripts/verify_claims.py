@@ -33,14 +33,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import calc_tax
 import run_dir
-# dsh：内核抽离到插件内兄弟 skill「溯源核验报告生成器」（dk-trace-report），
-# 此处注入其 scripts 目录到 sys.path；上游单 skill 形态下目录不存在、行为不变。
-import sys as _sys
-from pathlib import Path as _Path
-_KERNEL_DIR = _Path(__file__).resolve().parent.parent.parent / "dk-trace-report" / "scripts"
-if _KERNEL_DIR.is_dir():
-    _sys.path.insert(0, str(_KERNEL_DIR))
-
 import trust_digest
 from calc_period import build_result as calc_period_build_result
 from calc_period import parse_date, parse_decimal, parse_rate
@@ -248,7 +240,13 @@ def _as_list(value: Any) -> List[str]:
 
 def verify(claims: List[Dict[str, Any]], sources: List[Dict[str, Any]],
            profile: Dict[str, Any], answer: str = "") -> Dict[str, Any]:
-    source_map = {str(s.get("id")): s for s in sources}
+    def _norm_sid(value: Any) -> str:
+        """材料 id 兼容：s1 / 1 视为同一份（统一前的旧台账 s1 写法仍可校验）。"""
+        text = str(value or "").strip()
+        m = re.fullmatch(r"[sS](\d+)", text)
+        return m.group(1) if m else text
+
+    source_map = {_norm_sid(s.get("id")): s for s in sources}
     claim_map = {str(c.get("id")): c for c in claims if c.get("id")}
     question_jurisdiction = str(profile.get("jurisdiction") or "").strip()
     question_tax_types = set(_as_list(profile.get("tax_types")))
@@ -285,12 +283,17 @@ def verify(claims: List[Dict[str, Any]], sources: List[Dict[str, Any]],
             )
 
         source_ids = _as_list(claim.get("source_ids"))
-        cited = [source_map[str(sid)] for sid in source_ids if str(sid) in source_map]
+        cited = [source_map[_norm_sid(sid)] for sid in source_ids if _norm_sid(sid) in source_map]
         if source_ids and not cited:
             local.append("source_ids 在材料画像中都不存在")
         for source in cited:
             if source.get("fetch_status") == "failed":
                 local.append(f"来源 {source.get('id')} 抓取失败，不能作为依据")
+            # 时效四件套（2026-12-15）：已失效/废止材料不得作现行依据
+            if str(source.get("validity_status") or "").strip() == "已失效或废止":
+                local.append(
+                    f"来源 {source.get('id')} 已失效或废止：不得作现行依据"
+                    "（须改用替代文件，或明确标注「已废止」及替代文号）")
 
         claim_jurisdiction = str(claim.get("jurisdiction") or "").strip()
         if not claim_jurisdiction and cited:
@@ -497,27 +500,25 @@ def verify(claims: List[Dict[str, Any]], sources: List[Dict[str, Any]],
     return {"verdict": "pass" if not issues else "fail", "issues": issues, "items": item_results}
 
 
-def _renderer_evidence_items(sources: List[Dict[str, Any]], answer: str) -> List[Dict[str, str]]:
-    """复刻渲染器 renumber_citations 之后的 (id, url) 集合（trust_digest 口径）。
+def _renderer_evidence_items(sources: List[Dict[str, Any]], answer: str = "") -> List[Dict[str, str]]:
+    """按内核 1.0.7（rev4）口径准备证据项：**不做角标重排**。
 
-    渲染器：材料 id = 合并产物「编号」；被引编号按答案首现顺序重排为 1..N，
-    未引用材料按原顺序顺延。两侧顺序都来自同一份合并产物，天然对齐。
+    渲染侧 `render_trace_html` 在重排前采集 `article_id = src.id`
+    （= 合并产物「编号」/材料原始编号，见 `source_from_article`），rev4 的
+    `trust_digest.evidence_digest` 优先用 `url:`，无链接时回落 `id:<article_id>`。
+    业务侧必须传同一个「原始编号」——不能传本函数过去自己算出的重排序号，
+    更不能传报告角标号，否则无链接材料会恒 stale。
     """
-    cited: List[str] = []
-    for m in re.finditer(r"\[(\d+)\]", answer or ""):
-        if m.group(1) not in cited:
-            cited.append(m.group(1))
-    mapping = {old: str(i + 1) for i, old in enumerate(cited)}
-    next_id = len(mapping)
     items: List[Dict[str, str]] = []
-    for idx, s in enumerate(sources, start=1):
-        no = str(s.get("article_no") or "").strip() or str(idx)
-        if no in mapping:
-            key = mapping[no]
-        else:
-            next_id += 1
-            key = str(next_id)
-        items.append({"id": key, "url": s.get("url") or ""})
+    for src in sources:
+        # 稳定身份优先真实文章Id；缺失时回落材料原始编号（与 rev6 渲染侧 fallback 一致）
+        article_id = str(src.get("article_id") or src.get("文章Id") or "").strip()
+        display_id = str(src.get("article_no") or src.get("id") or "").strip()
+        items.append({
+            "article_id": article_id or display_id,
+            "id": display_id,
+            "url": str(src.get("url") or "").strip(),
+        })
     return items
 
 
@@ -558,9 +559,7 @@ def main() -> int:
     # 渲染器把被引材料按角标首现重排为 1..N、未引用顺延编号，这里必须同构，
     # 否则会“永远 stale”。
     result["record"] = {
-        # dsh：与 legal 版口径对齐——指纹前 strip 尾部空白；内核渲染侧 extract_answer
-# 会去掉答案尾换行，不去 strip 会因一个尾换行恒判「核验后答案被修改」。
-        "answer_digest": trust_digest.answer_digest(answer.strip()) if answer else "",
+        "answer_digest": trust_digest.answer_digest(answer),
         "evidence_digest": trust_digest.evidence_digest(
             _renderer_evidence_items(sources, answer)
         ),
@@ -580,7 +579,15 @@ def main() -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0 if result["verdict"] == "pass" else 1
+    # 跨平台闸门标记（对齐公文写作 3.9.11）：Windows 的 python3 是商店占位符，
+    # 脚本不执行时零输出；判据 = 退出码 0 且输出含 [GATE-PASS]，缺一即未通过。
+    if result["verdict"] == "pass":
+        # 标记走 stderr：stdout 保持纯 JSON（观察 2，对齐法律 1.0.5）
+        print("[GATE-PASS] verify_claims: 结论台账校验通过", file=sys.stderr)
+        return 0
+    print(f"[GATE-FAIL] verify_claims: verdict={result['verdict']}（"
+          + "；".join(result["issues"][:3]) + "）", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

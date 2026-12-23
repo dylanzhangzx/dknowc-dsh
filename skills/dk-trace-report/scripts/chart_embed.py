@@ -29,8 +29,24 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-SKILL_ROOT = Path(__file__).resolve().parent.parent
-ECHARTS_RESOURCE = SKILL_ROOT / "resources" / "echarts.custom.min.js"
+def _find_resources_dir(script_dir: Path) -> Path:
+    """1.0.4：资源根单独一条规则——**从脚本所在目录就近找 `resources/`**。
+
+    - 单 skill：`<skill>/scripts/` → `<skill>/resources/`；
+    - 组合包：`<pkg>/common/trace-report/scripts/` → `<pkg>/common/trace-report/resources/`（不跟安装根走，
+      否则会去 `<pkg>/resources/` 找而**静默丢图表章节**）；
+    - 多 skill 宿主：`skills/<子技能>/scripts/` → `skills/<子技能>/resources/`。
+    依次尝试「脚本目录 / 上一级 / 再上一级」的 `resources/`，取第一个含 ECharts 文件的。
+    """
+    for cand in (script_dir / "resources", script_dir.parent / "resources",
+                 script_dir.parent.parent / "resources"):
+        if (cand / "echarts.custom.min.js").is_file():
+            return cand
+    return script_dir.parent / "resources"
+
+
+RESOURCES_DIR = _find_resources_dir(Path(__file__).resolve().parent)
+ECHARTS_RESOURCE = RESOURCES_DIR / "echarts.custom.min.js"
 
 # 分类色（浅色主题，与可视化报告一致）
 PALETTE_LIGHT = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#4a3aa7", "#e34948"]

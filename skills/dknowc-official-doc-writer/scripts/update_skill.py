@@ -231,10 +231,17 @@ def main():
     update = check_update()
 
     if args.decline:
-        # 用户拒绝了本次版本提示：静默记录被拒版本（对用户无感，无需转述）。
+        # 用户**明确**表示本次不升级后才调用：记录被拒版本。
+        # 固定话术（2026-12-18 用户反馈：Agent 自造"升级跳过，已记录"难以理解）——
+        # 说清"是你选择先不升级""本版本不再提醒""任务照常继续""以后随时可升级"。
         latest_known = update.get("latest_version") if update.get("checked") else None
         recorded = bool(latest_known) and set_declined_version(latest_known)
-        _emit({"ok": recorded, "declined_version": latest_known, "user_message": None},
+        _msg = None
+        if recorded:
+            _msg = (f"好的，这次先不升级（当前 v{local_version}，新版 v{latest_known}）。"
+                    f"新版 v{latest_known} 之后不会再提醒你，当前版本照常使用、任务继续。"
+                    "以后想升级，随时对我说「升级公文写作」即可。")
+        _emit({"ok": recorded, "declined_version": latest_known, "user_message": _msg},
               0 if recorded else 2)
 
     # --force：用户主动要求升级时无视"拒绝记录"（reason=declined）继续执行，

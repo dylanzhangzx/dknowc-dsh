@@ -1233,6 +1233,10 @@ class SVGQualityChecker:
                 # 4. Check fonts
                 self._check_fonts(content, result)
 
+                # 4b. 软性版式审核：信息密度 / 文本重叠（2026-12-15 反馈：24 条重叠页曾以 errors=0 放行）
+                # 只产 WARN（软性），不改生成逻辑、不阻断导出；阈值刻意保守，避免误报成噪音。
+                self._check_layout_density(root, result)
+
                 # 5. Check text wrapping methods
                 self._check_text_elements(content, root, result)
 
@@ -1642,6 +1646,82 @@ class SVGQualityChecker:
             'files': sorted(filenames),
             'max_frame_share': round(max(frame_shares), 4) if frame_shares else 0.0,
         }
+
+    def _check_layout_density(self, root, result: Dict) -> None:
+        """软性版式校验：文本元素重叠 + 信息密度过高（只 WARN，不进 errors）。
+
+        判据（保守，避免误报）：
+        - **重叠**：两个文本块估算包围盒交叠面积 > 较小者面积的 55%，视为疑似重叠；
+        - **密度**：可读文本估算面积 / 画布面积 > 42%，或单页文本块 > 90 个，视为信息密度偏高。
+        估算说明：文本宽按字符数 × 字号 × 0.95（中文全宽近似），高按字号 × 1.35；只用于提示人工复核。
+        """
+        try:
+            vb = (root.get("viewBox") or "").replace(",", " ").split()
+            if len(vb) == 4:
+                canvas_w, canvas_h = float(vb[2]), float(vb[3])
+            else:
+                canvas_w = float(root.get("width") or 1280)
+                canvas_h = float(root.get("height") or 720)
+        except (TypeError, ValueError):
+            return
+        if canvas_w <= 0 or canvas_h <= 0:
+            return
+
+        boxes = []
+        for el in root.iter():
+            tag = el.tag.split("}")[-1]
+            if tag != "text":
+                continue
+            text = "".join(el.itertext()).strip()
+            if not text:
+                continue
+            try:
+                size = float(str(el.get("font-size") or "16").replace("px", ""))
+            except ValueError:
+                size = 16.0
+            try:
+                x = float(str(el.get("x") or "0").replace("px", ""))
+                y = float(str(el.get("y") or "0").replace("px", ""))
+            except ValueError:
+                continue
+            width = max(len(text), 1) * size * 0.95
+            height = size * 1.35
+            anchor = (el.get("text-anchor") or "start").strip()
+            if anchor == "middle":
+                x -= width / 2
+            elif anchor == "end":
+                x -= width
+            boxes.append((x, y - height * 0.8, width, height, text))
+
+        # 重叠检测
+        overlaps = 0
+        for i in range(len(boxes)):
+            x1, y1, w1, h1, t1 = boxes[i]
+            for j in range(i + 1, len(boxes)):
+                x2, y2, w2, h2, t2 = boxes[j]
+                ox = min(x1 + w1, x2 + w2) - max(x1, x2)
+                oy = min(y1 + h1, y2 + h2) - max(y1, y2)
+                if ox <= 0 or oy <= 0:
+                    continue
+                inter = ox * oy
+                smaller = min(w1 * h1, w2 * h2)
+                if smaller > 0 and inter / smaller > 0.55:
+                    overlaps += 1
+                    if overlaps == 1:
+                        result["warnings"].append(
+                            f"疑似文本重叠：\"{t1[:16]}\" 与 \"{t2[:16]}\" 包围盒交叠超过较小块 55%，请人工复核版式")
+        if overlaps > 1:
+            result["warnings"].append(f"本页共 {overlaps} 处疑似文本重叠（软性提示，不影响导出）")
+
+        # 密度检测
+        text_area = sum(w * h for _, _, w, h, _ in boxes)
+        density = text_area / (canvas_w * canvas_h)
+        if density > 0.42:
+            result["warnings"].append(
+                f"信息密度偏高：可读文本估算占画布 {density:.0%}（>42%），建议拆分或精简（软性提示）")
+        if len(boxes) > 90:
+            result["warnings"].append(
+                f"文本块偏多：本页 {len(boxes)} 个文本元素（>90），可读性可能下降（软性提示）")
 
     def _check_fonts(self, content: str, result: Dict):
         """Check font usage.

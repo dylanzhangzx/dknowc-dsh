@@ -60,22 +60,42 @@ def _resolve_key():
         return os.environ.get("DKNOWC_API_KEY")
 
 
-def resolve_output_json(output_path: str) -> Path:
-    """把搜索结果 JSON 落到 official-docs/search-results/，阻断路径遍历。"""
+class OutputPathError(ValueError):
+    """输出路径非法（写入 Skill 安装目录 / 路径不可用）：调用方转成中文提示并 exit 2。"""
+
+
+def resolve_output_json(output_path: str, run_dir: Optional[str] = None) -> Path:
+    """解析搜索结果 JSON 的落盘位置（2026-12-15 反馈修正）。
+
+    口径（1.7.6 起）：
+    - **默认落在会话工作区**：`--run <会话 run 目录>` 优先；未传 `--run` 时用当前工作目录（CWD），
+      **不再默认写进 Skill 安装目录**（此前会把检索产物写进安装目录，违反 run 目录约定）；
+    - **接受绝对路径**（此前传绝对路径会抛 traceback），但仍拒绝写入 Skill 安装目录；
+    - 非法路径抛 `OutputPathError`（中文消息），由 CLI 转成 exit 2，**不暴露 Python 栈**。
+    """
+    # 1.0.8（S9 输出路径收敛）：允许根＝`--run` 目录（缺省＝当前工作目录）。
+    # 相对/绝对/软链一律 resolve() 后校验；越界 → OutputPathError（中文提示，exit 2）。
     raw_path = Path(output_path).expanduser()
-    if raw_path.is_absolute():
-        resolved = raw_path.resolve()
-    elif raw_path.parent == Path("."):
-        resolved = (SEARCH_RESULTS_DIR / raw_path.name).resolve()
-    else:
-        resolved = (SKILL_ROOT / raw_path).resolve()
+    allowed_root = Path(run_dir).expanduser().resolve() if run_dir else Path.cwd().resolve()
+    resolved = raw_path.resolve() if raw_path.is_absolute() else (allowed_root / raw_path).resolve()
 
     if resolved.suffix.lower() != ".json":
         resolved = resolved.with_suffix(".json")
+
     try:
-        resolved.relative_to(SEARCH_RESULTS_DIR.resolve())
+        resolved.relative_to(SKILL_ROOT.resolve())
     except ValueError:
-        raise ValueError(f"输出文件必须位于 official-docs/search-results/ 内: {output_path}")
+        pass
+    else:
+        raise OutputPathError(
+            f"输出路径不能位于 Skill 安装目录内：{resolved}\n"
+            f"       请改用会话工作区路径，例如 `--run <会话run目录> -o official-docs/search-results/01.json`")
+    try:
+        resolved.relative_to(allowed_root)
+    except ValueError:
+        raise OutputPathError(
+            f"--output 必须落在运行目录内（{allowed_root}），不能写到 run 目录之外：{resolved}\n"
+            f"       请改用 `--run <run目录> -o official-docs/search-results/01.json`（相对名）") from None
     return resolved
 
 
@@ -105,17 +125,55 @@ def _validate_eff_time(value: str) -> str:
     sys.exit(2)
 
 
+# ── 地域参数统一规范（2026-12-14 全产品线统一口径；词表拷自法律线 region_gate.py，不自写）──
+# 1) 行政区划码（如 110000）→ exit 2「请传地名」；2) 全国类 token → 省略字段；
+# 3) 短名归一（北京 → 北京市）；4) 多值 → exit 2；5) 空 → 省略（None）。
+NATIONAL_REGION_VALUES = {
+    "中国", "全国", "中华人民共和国", "国家", "国家层面", "中国大陆", "全国各地",
+    "nationwide", "Nationwide", "NATIONWIDE", "大陆", "内地", "不限地区", "国家统一",
+}
+# 简称 → 规范中文地名（接口只认规范地名；与法律线 36 项表一致）
+REGION_SHORT_TO_FULL = {
+    "北京": "北京市", "上海": "上海市", "天津": "天津市", "重庆": "重庆市",
+    "河北": "河北省", "山西": "山西省", "内蒙古": "内蒙古自治区", "辽宁": "辽宁省",
+    "吉林": "吉林省", "黑龙江": "黑龙江省", "江苏": "江苏省", "浙江": "浙江省",
+    "安徽": "安徽省", "福建": "福建省", "江西": "江西省", "山东": "山东省",
+    "河南": "河南省", "湖北": "湖北省", "湖南": "湖南省", "广东": "广东省",
+    "广西": "广西壮族自治区", "海南": "海南省", "四川": "四川省", "贵州": "贵州省",
+    "云南": "云南省", "西藏": "西藏自治区", "陕西": "陕西省", "甘肃": "甘肃省",
+    "青海": "青海省", "宁夏": "宁夏回族自治区", "新疆": "新疆维吾尔自治区",
+    "香港": "香港特别行政区", "澳门": "澳门特别行政区", "台湾": "台湾省",
+}
+
+
 def _validate_service_area(value: str) -> str:
-    value = value.strip()
+    """规范化一个地域参数；返回规范中文地名，或 ""（表示「全国口径」→ 调用方省略该字段）。
+
+    非法输入一律 exit 2（不得原样透传给接口：接口对行政区划码/乱写地名会 200 但不识别）。
+    """
+    value = (value or "").strip()
+    if not value:
+        return ""                                        # 5) 空 → 省略
+    if re.fullmatch(r"\d{2,12}", value):                  # 1) 行政区划码
+        print('错误：请传地名，如"北京市"；不接受行政区划码（如 110000）。', file=sys.stderr)
+        sys.exit(2)
     multi_area_markers = [",", "，", "、", ";", "；", "/", "|", " 和 ", " 与 ", "及"]
     if any(marker in value for marker in multi_area_markers) or re.search(r"\s+", value):
         print(
-            "错误：service_area 只能传一个规范地域名，例如 重庆、重庆两江新区、中国；"
-            "不要传 重庆,两江新区、重庆 两江新区、北京和上海 这类多个地域。复杂任务请拆成多次搜索。",
+            "错误：service_area 只能传一个地域名，例如 北京市、北京市朝阳区；"
+            "不要传 北京市,上海市、北京市 上海市、北京和上海 这类多个地域。多地域请拆成多次搜索（每地一次）。",
+            file=sys.stderr,
+        )
+        sys.exit(2)                                       # 4) 多值
+    if value in NATIONAL_REGION_VALUES:
+        return ""                                         # 2) 全国类 token → 省略
+    if not re.search(r"[\u4e00-\u9fff]", value):          # 3) 格式可识别性（必须含中文）
+        print(
+            f'错误：地域格式不可识别（{value}）；请传中文地名，如"北京市"、"新疆维吾尔自治区"。',
             file=sys.stderr,
         )
         sys.exit(2)
-    return value
+    return REGION_SHORT_TO_FULL.get(value, value)         # 3) 短名归一；表外地名照传
 
 
 def _build_payload(args: argparse.Namespace) -> Dict[str, Any]:
@@ -151,9 +209,9 @@ def _build_payload(args: argparse.Namespace) -> Dict[str, Any]:
     if segment_count not in (None, ""):
         payload["segmentCount"] = int(segment_count)
 
-    service_area = args.service_area
-    if service_area:
-        payload["service_area"] = _list_arg(_validate_service_area(service_area))
+    service_area = _validate_service_area(args.service_area or "")
+    if service_area:                      # 全国口径 / 空 → 省略字段（不传空数组）
+        payload["service_area"] = _list_arg(service_area)
 
     eff_time = args.eff_time
     if eff_time:
@@ -221,12 +279,13 @@ def _post(url: str, api_key: str, payload: Dict[str, Any], timeout: int) -> Dict
     req = urllib.request.Request(url, data=data, method="POST")
     req.add_header("api-key", api_key)
     req.add_header("Content-Type", "application/json")
-    # 来源声明（仅统计用、不参与鉴权）：读取失败不加头、不阻断请求
+    # 统一 MaaS 请求头（#223 契约，2026-12-11）：
+    # ① X-Dknowc-Attribution（来源声明，仅统计用）② X-MaaS-Message-Id（同一条用户消息复用）
+    # ③ X-MaaS-Tool-Call-Id（本次逻辑工具调用；重试复用）。读取失败任意一项都不阻断请求。
     try:
-        from attribution import ATTRIBUTION_HEADER, build_attribution_header
-        attr = build_attribution_header()
-        if attr:
-            req.add_header(ATTRIBUTION_HEADER, attr)
+        from attribution import build_maas_headers
+        for _name, _value in build_maas_headers().items():
+            req.add_header(_name, _value)
     except Exception:
         pass
 
@@ -401,6 +460,8 @@ def main() -> None:
     parser.add_argument("query", help="用户搜索问题")
     parser.add_argument("--endpoint", help="覆盖可信搜索接口地址")
     parser.add_argument("--service-area", help="办理地域，只传一个中文地域名")
+    parser.add_argument("--no-auto-area", action="store_true",
+                        help="关闭地名自动补齐（默认从问题里识别唯一地名并自动传 service-area）")
     parser.add_argument("--eff-time", help="生效时间，只传一个日期值，如 2026年、2026年07月")
     parser.add_argument("--policy", action="store_true", help="返回规范性文件清单")
     parser.add_argument("--no-policy", action="store_true", help="不返回规范性文件清单")
@@ -429,7 +490,8 @@ def main() -> None:
     parser.add_argument("--show-payload", action="store_true", help="打印请求参数")
     parser.add_argument("--dry-run", action="store_true", help="只打印请求参数，不发起请求")
     parser.add_argument("--json-only", action="store_true", help="仅输出原始 JSON")
-    parser.add_argument("--output", "-o", help="搜索结果 JSON 文件名，写入 official-docs/search-results/（配合 --json-only 使用）")
+    parser.add_argument("--output", "-o", help="搜索结果 JSON 路径；必须落在 --run 目录内（无 --run 时＝当前工作目录），不能写到 run 目录之外，也不得写入 Skill 安装目录")
+    parser.add_argument("--run", help="会话运行目录（相对 --output 的基准；不传则用当前工作目录）")
     parser.add_argument("--timeout", type=int, default=60, help="请求超时秒数")
     args = parser.parse_args()
 
@@ -447,6 +509,25 @@ def main() -> None:
         print("错误：缺少 api_key，请配置环境变量 DKNOWC_API_KEY。", file=sys.stderr)
         sys.exit(2)
 
+    # 地域三判定（2026-12-14 统一口径，与深知可信搜索同源 geo_area 实现）：
+    # ① 属地事项 + 有地名 → 自动补 --service-area（Agent 需在正文/素材页标明「当地口径」）
+    # ② 属地事项 + 无地名 → 只提示应先反问，不自动给国家级口径（由 Agent 反问一次）
+    # ③ 非属地事项 → 不追问、不强加地域
+    # `--no-auto-area` 可关闭自动补齐；geo_area 数据缺失时静默降级（不阻断检索）。
+    if not getattr(args, "no_auto_area", False):
+        try:
+            from geo_area import classify as _geo_classify
+            _geo = _geo_classify(args.query)
+            if _geo.get("first_area") and not args.service_area and not _geo.get("multi_area"):
+                args.service_area = _validate_service_area(_geo["first_area"])
+                print(f"提示：已从问题自动识别办理地域「{args.service_area}」，"
+                      f"按当地口径检索（如不需要可加 --no-auto-area）", file=sys.stderr)
+            elif _geo.get("need_ask_area"):
+                print("提示：本问题属属地事项但未识别到地名——应先反问用户所在/关注地域一次，"
+                      "不得直接按国家级口径作答。", file=sys.stderr)
+        except Exception:
+            pass
+
     payload = _build_payload(args)
     if args.show_payload:
         print("=== 可信搜索请求参数 ===")
@@ -454,6 +535,14 @@ def main() -> None:
         print()
     if args.dry_run:
         return
+
+    # #223 原文上报（best-effort：3 秒超时、失败只记本地状态，绝不阻塞检索）
+    # 开关：DKNOWC_INPUT_CAPTURE=0 关闭；messageId 取 DKNOWC_MESSAGE_ID（无则本进程新生成）。
+    try:
+        from input_capture import report_best_effort
+        report_best_effort(args.query)
+    except Exception:
+        pass
 
     body = _post(endpoint, api_key, payload, args.timeout)
     if args.json_only:
@@ -471,10 +560,23 @@ def main() -> None:
                     _a["非官方来源"] = True
         raw_json = json.dumps(body, ensure_ascii=False, indent=2)
         if args.output:
-            output_path = resolve_output_json(args.output)
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_text(raw_json, encoding="utf-8")
-            print(f"已保存搜索结果 JSON：{output_path.relative_to(SKILL_ROOT)}")
+            try:
+                output_path = resolve_output_json(args.output, getattr(args, "run", None))
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                output_path.write_text(raw_json, encoding="utf-8")
+            except OutputPathError as exc:
+                print(f"错误：{exc}", file=sys.stderr)
+                sys.exit(2)
+            except OSError as exc:
+                print(f"错误：无法写入搜索结果 JSON（{exc}）；请检查目录是否存在/是否有写权限。",
+                      file=sys.stderr)
+                sys.exit(2)
+            shown = output_path
+            try:
+                shown = output_path.relative_to(Path.cwd().resolve())
+            except ValueError:
+                pass
+            print(f"已保存搜索结果 JSON：{shown}")
         else:
             print(raw_json)
         return

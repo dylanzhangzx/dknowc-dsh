@@ -7,7 +7,7 @@ API Key 读取：优先进程环境变量 DKNOWC_API_KEY，缺失时从本机专
 注册脚本 register_key.mjs 注册成功后自动把 Key 写入专用配置文件（不写入、不改写任何 shell 配置文件），
 本检查直读该文件，无需重启宿主。不读取、不写入本地 config.ini 中的 Key。
 
-版本自检（引导式升级）：匿名查询 官方目录公开接口，与本技能 SKILL.md 版本比较，
+版本自检（引导式升级）：匿名查询 MaaS 技能目录公开接口，与本技能 SKILL.md 版本比较，
 仅远端版本更高时提示（不提示降级）。结果带 24h 本地缓存、3s 超时静默失败，
 任何失败都不阻断初始化、不影响退出语义；升级动作由 Agent 在用户明确同意后执行（见 SKILL.md）。
 """
@@ -35,7 +35,7 @@ KEY_PROBE_URL = "https://open.dknowc.cn/v1/guard"
 KEY_PROBE_INPUT = "请帮我整理一份会议纪要。"
 KEY_PROBE_TIMEOUT = 8
 
-# 版本自检：官方目录公开接口接口（与平台技能中心页面同源，免认证、不扣积分）。
+# 版本自检：MaaS 技能中心公开目录接口（与平台技能中心页面同源，免认证、不扣积分）。
 # 目录与下载地址均为固定常量（不接受环境变量覆写，防止更新源被替换）；
 # download_url 必须落在官方 OSS 白名单前缀内，download_name 必须等于本技能 slug 包名。
 # DKNOWC_UPDATE_CHECK=0 可整体停用自检（用户侧 opt-out）。
@@ -43,7 +43,7 @@ UPDATE_CATALOG_URL = "https://platform.dknowc.cn/open-api/maas/skills/v1/catalog
 UPDATE_TARGET_SLUG = "dknowc-trusted-search-maas"
 # 升级目标（官方 maas 包）的 SKILL.md name——与 slug/downloadName 一样是已知常量。
 # 验包按此常量校验（防投毒＝确认下载的是官方包），不用本地 name：各渠道本地 name
-# 可能存在既定特化（部分渠道为 ASCII 目录名形态），拿本地身份校验官方包会把
+# 可能存在既定特化（如 github 为 ASCII 目录名形态），拿本地身份校验官方包会把
 # 特化渠道的升级全部判失败。
 UPDATE_TARGET_NAME = "深知可信搜索（法律、政策、标准）"
 UPDATE_DOWNLOAD_PREFIX = "https://down.dknowc.cn/upload/maas/skills/"
@@ -123,13 +123,13 @@ def _verify_key(api_key: str):
     return True, None, None
 
 
-def apply_key_validation(status: dict, blocking_issues: list) -> tuple:
-    """执行轻量校验并落到状态：401/403 阻断；网络/5xx 降级放行。"""
+def apply_key_validation(status: dict, search_blocking_issues: list) -> tuple:
+    """执行轻量校验并落到状态：401/403 阻断检索（写入 search_blocking_issues）；网络/5xx 降级放行。"""
     if not status.get("api_key_configured") or "--no-verify-key" in sys.argv[1:]:
-        return status, blocking_issues
+        return status, search_blocking_issues
     api_key = _resolve_key_value()
     if not api_key:
-        return status, blocking_issues
+        return status, search_blocking_issues
     started = time.perf_counter()
     validated, error, status_code = _verify_key(api_key)
     status["key_validation_ms"] = int((time.perf_counter() - started) * 1000)
@@ -139,47 +139,15 @@ def apply_key_validation(status: dict, blocking_issues: list) -> tuple:
         if status_code in (401, 403):
             status["search_ready"] = False
             status["search_note"] = "当前 Key 未通过校验，已停止检索；请按开通引导重新获取。"
-            blocking_issues.append("api_key_invalid")
+            search_blocking_issues.append("api_key_invalid")
         else:
             status["search_note"] = (
                 f"{error}；已降级放行，首次检索可能失败，联网后请重新运行 initialize.py。"
             )
-    return status, blocking_issues
-
-
-def _in_dsh() -> bool:
-    """dsh 环境标志：dsh 的 bash 工具会注入 DSH_SHELL=1。"""
-    return os.environ.get("DSH_SHELL") == "1"
+    return status, search_blocking_issues
 
 
 def check_api_key_config():
-    if _in_dsh():
-        # dsh：优先插件 shell-env 注入的 DSH_DKNOWC_API_KEY（与 MCP Bearer 同源）；
-        # 缺失时 resolve_api_key 兜底（环境变量 → 专用配置文件）——
-        # 配置文件读取不受 dsh 环境变量清理影响，注册后本会话立即可用。
-        api_key = os.environ.get("DSH_DKNOWC_API_KEY", "").strip()
-        source = "environment"
-        if not _looks_like_key(api_key):
-            try:
-                from api_key import resolve_api_key
-                api_key2, source2 = resolve_api_key()
-                if _looks_like_key(api_key2):
-                    api_key, source = api_key2, source2
-            except ImportError:
-                pass
-        if _looks_like_key(api_key):
-            note = None
-            if source == "keyfile":
-                note = ("dsh 场景：Key 已保存在本机（api_key_source=keyfile）——检索脚本直读该处，"
-                        "本会话立即可用、无需重启 dsh。仅 dsh 的 MCP 兜底通道（mcp__dknowc__* 工具）"
-                        "需重启 dsh 后才会加载该 Key。")
-            return {"api_key_configured": True, "api_key_env": API_KEY_ENV, "api_key_source": source,
-                    "api_key_hint": None, "search_ready": True, "search_note": note}
-        return {"api_key_configured": False, "api_key_env": API_KEY_ENV, "api_key_source": None,
-                "api_key_hint": f"未检测到可用的 {API_KEY_ENV}（环境变量与专用配置文件均未找到）。运行注册脚本开通后 Key 自动写入 ~/.config/dknowc/api_key，本会话立即可用。",
-                "search_ready": False, "search_note": f"当前缺少 {API_KEY_ENV}，暂时不能查询政策法规、办事流程、标准依据和可信溯源内容。"}
-
-
     # 环境变量优先，缺失时从专用配置文件读取（不涉及 shell 配置文件）
     api_key = ""
     source = ""
@@ -201,7 +169,8 @@ def check_api_key_config():
             "api_key_configured": True,
             "api_key_check": "format + 安全风控接口真实校验（/v1/guard，8 秒超时，不消耗检索额度）",
             "api_key_env": API_KEY_ENV,
-            "api_key_source": source or "environment",
+            # 契约（initialize v2 §1.2）：只允许 "environment" / "key_file" / null
+            "api_key_source": ("key_file" if str(source).lower() in ("keyfile", "key_file") else (source or "environment")),
             "api_key_hint": None,
             "search_ready": True,
             "search_note": None,
@@ -213,7 +182,7 @@ def check_api_key_config():
         "api_key_check": "format-only（未配置 Key，未发起真实校验）",
         "api_key_env": API_KEY_ENV,
         "api_key_source": None,
-        "api_key_hint": f"本 Skill 需要通过 {API_KEY_ENV} 连接深知可信智能服务以获取可信内容。当前未检测到可用 Key，请先注册或登录深知账号并获取 API Key。",
+        "api_key_hint": f"本 Skill 需要通过 {API_KEY_ENV} 连接深知可信智能服务以获取可信内容。当前未检测到可用 Key，请先注册或登录深知智能 MaaS 账号并获取 API Key。",
         "search_ready": False,
         "search_note": f"当前缺少 {API_KEY_ENV}，暂时不能查询政策法规、办事流程、标准依据和可信溯源内容。",
     }
@@ -274,7 +243,7 @@ def _read_update_cache():
 def _write_cache_text(text: str) -> None:
     """直接覆盖写缓存（1.8.2 整改）。
 
-    原先用「临时文件 + os.replace」：部分宿主会把 rename 的源文件判成
+    原先用「临时文件 + os.replace」：宿主（部分宿主）会把 rename 的源文件判成
     "删除文件"并弹确认框——初始化是每次调用 skill 的第一步，用户每次都会看到
     "删除 update_check.json.tmp 需要确认"，误以为 skill 在删东西，影响判断。
     缓存只有版本号/下载地址/拒绝版本，损坏时读取端（_read_update_cache）已按
@@ -342,7 +311,7 @@ def _fetch_catalog_entry():
 
 
 def check_update() -> dict:
-    """版本自检：远端（官方目录登记版本）> 本地（SKILL.md version）才提示更新，绝不提示降级。
+    """版本自检：远端（MaaS 目录登记版本）> 本地（SKILL.md version）才提示更新，绝不提示降级。
 
     全程 try/except 兜底——检查失败只置 checked=false，不抛错、不影响退出码与 ready 语义。
     """
@@ -355,8 +324,7 @@ def check_update() -> dict:
         if os.environ.get("DKNOWC_UPDATE_CHECK", "").strip() == "0":
             result["reason"] = "disabled_by_env"
             return result
-        # 部分渠道包为平台特化形态（无注册引导等）（无注册 onboarding 等），不引导跨渠道替换
-        # dsh 插件：skill 更新统一走 dsh 插件 npm 更新，skill 内自升级会破坏插件补丁与完整性
+        # volcengine 渠道包为平台特化形态（无注册 onboarding 等），不引导跨渠道替换
         if _channel_of_this_install() in ("volcengine", "dsh"):
             result["reason"] = "channel_disabled"
             return result
@@ -423,24 +391,47 @@ def check_update() -> dict:
     return result
 
 
+# initialize 契约 v2（A 方案）：只接受已登记的命名参数；未知参数/位置参数一律报错退出（G-1）。
+# 本线实现的能力参数只有 --no-verify-key（Key 联网校验的跳过开关）。
+ALLOWED_ARGS = {"--no-verify-key"}
+
+
 def main():
+    unknown = [a for a in sys.argv[1:] if a not in ALLOWED_ARGS]
+    if unknown:
+        # G-1：不得静默忽略；先报错、不输出 JSON、不打 [GATE-PASS] 标记
+        print(f"错误：未知参数 {unknown[0]}", file=sys.stderr)
+        raise SystemExit(2)
+
     status = check_api_key_config()
-    blocking_issues = []
+    # 契约 v2 §1.5：ready＝基础链路就绪（与 Key 无关）；search_ready＝检索链路就绪。
+    blocking_issues = []          # 基础链路阻断（解释器/依赖/包完整性）；本线当前无此类来源
+    search_blocking_issues = []
     if not status["api_key_configured"]:
-        blocking_issues.append("api_key_missing")
+        search_blocking_issues.append("api_key_missing")
     else:
-        # 1.8.1：format 通过后做一次轻量真实校验（401/403 阻断；网络/5xx 降级放行）
-        status, blocking_issues = apply_key_validation(status, blocking_issues)
+        # 1.8.1：format 通过后做一次轻量真实校验（401/403 阻断检索；网络/5xx 降级放行）
+        status, search_blocking_issues = apply_key_validation(status, search_blocking_issues)
 
     # node 运行时只影响注册链路（register_key.mjs），检索本身用 python3 即可，不作为阻断项。
     node_available = shutil.which("node") is not None
+    # G-2：注册就绪键（契约定名 registration_ready）＝ node 可用 ∧ 包内注册脚本存在；
+    # 只作环境提示，不进 blocking_issues、不影响 ready。
+    register_script_present = (_package_root() / "scripts" / "register_key.mjs").is_file()
+    registration_ready = bool(node_available and register_script_present)
 
-    print(json.dumps({
+    output = {
         **status,
         "python_executable": sys.executable,
         "node_available": node_available,
         "blocking_issues": blocking_issues,
         "ready": not blocking_issues,
+        # 契约 v2 §1.2：检索链路的阻断项单独一组，不再混入 blocking_issues
+        "search_blocking_issues": search_blocking_issues,
+        "registration_ready": registration_ready,
+        "register_script_present": register_script_present,
+        # 契约 v2 §2.2：gate_pass 语义＝「脚本已成功执行」（恒 true），就绪看 ready / search_ready
+        "gate_pass": True,
         # guide_message：需要检索但 Key 未配置时给用户的引导话术（S1 三段式：价值 / 开通方式 / 退路+样例钩子）。
         # Agent 在检索方向确认后向用户转述本话术（可结合任务补充上下文），要素不得删改。
         "guide_message": None if status["api_key_configured"] and "api_key_invalid" not in blocking_issues else (
@@ -462,7 +453,17 @@ def main():
         # （网络不可达/停用/渠道除外/reason=declined）时不得向用户提及版本话题，直接继续原任务。
         "update": check_update(),
         "maas_platform_url": MAAS_PLATFORM_URL,
-    }, ensure_ascii=False, indent=2))
+    }
+    # 契约 v2 §1.5：search_ready = api_key_configured ∧ 无检索阻断项
+    output["search_ready"] = bool(status.get("api_key_configured")) and not search_blocking_issues
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+
+    # 跨平台闸门标记（1.8.3；契约 v2 §2.2 D-1a「成功即打」）：脚本正常执行完（exit 0）就打标，
+    # 不论 ready / search_ready 真假。标记只证明脚本执行成功；环境是否就绪以 JSON 的
+    # ready / search_ready 为准（见 SKILL.md「命令约定（跨平台）」）。标记流：stderr（2026-12-15 起；stdout 只留 JSON）。
+    # 文案固定为「执行完成」（5 线统一，2026-12-10）——不得写「环境就绪」，否则与「成功即打」语义矛盾。
+    # 2026-12-15：标记改走 stderr——stdout 只留 JSON，避免污染调用方解析。
+    print("[GATE-PASS] initialize: 执行完成", file=sys.stderr)
 
 
 if __name__ == "__main__":

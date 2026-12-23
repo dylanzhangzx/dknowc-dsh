@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """深知可信PPT初始化与环境检查。
 
-版本自检（引导式升级）：匿名查询 官方目录公开接口，与本技能 SKILL.md 版本比较，
+版本自检（引导式升级）：匿名查询 MaaS 技能目录公开接口，与本技能 SKILL.md 版本比较，
 仅远端版本更高时提示（不提示降级）。结果带 24h 本地缓存、3s 超时静默失败，
 任何失败都不阻断初始化、不影响退出语义；升级动作由 Agent 在用户明确同意后执行（见 SKILL.md）。
 
@@ -14,6 +14,12 @@ Public 版统一只从环境变量 DKNOWC_API_KEY 读取 API Key。
 - `pptx_ready` 表示可直接执行 SVG→PPTX 编译导出（python-pptx 可用；XlsxWriter 为可选增强）。
   依赖缺失时可用 `uv run --with python-pptx --with XlsxWriter python3 ...` 隔离提供，
   此时素材检索与 SVG 创作不受影响。
+
+闸门契约（2026-12-10 统一，见《initialize 契约统一样本 v2》D-1a）：
+- 只要脚本正常执行完（能输出 JSON、退出码 0）就打印 `[GATE-PASS] initialize: 执行完成`，
+  **不论 ready/search_ready 真假**（5 线统一文案「执行完成」，不写「环境就绪」）；
+- 标记只证明"脚本跑起来了"，环境是否就绪一律看 JSON 的 `ready` / `search_ready`；
+- `gate_pass` 键保留（消费方兼容），语义＝脚本已成功执行完，恒为 true。
 """
 
 import argparse
@@ -32,7 +38,7 @@ from pathlib import Path
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 API_KEY_ENV = "DKNOWC_API_KEY"
 
-# 版本自检：官方目录公开接口接口（与平台技能中心页面同源，免认证、不扣积分）。
+# 版本自检：MaaS 技能中心公开目录接口（与平台技能中心页面同源，免认证、不扣积分）。
 # 目录与下载地址均为固定常量（不接受环境变量覆写，防止更新源被替换）；
 # download_url 必须落在官方 OSS 白名单前缀内，download_name 必须等于本技能 slug 包名。
 # DKNOWC_UPDATE_CHECK=0 可整体停用自检（用户侧 opt-out）。
@@ -67,32 +73,7 @@ def _looks_like_key(value: str) -> bool:
     return value not in PLACEHOLDER_KEYS
 
 
-def _in_dsh() -> bool:
-    """dsh 环境标志：dsh 的 bash 工具会注入 DSH_SHELL=1。"""
-    return os.environ.get("DSH_SHELL") == "1"
-
-
 def check_api_key_config():
-    if _in_dsh():
-        # dsh：优先 DSH_DKNOWC_API_KEY（与 MCP Bearer 同源）；缺失时 resolve_api_key 兜底
-        # （环境变量 → 专用配置文件）。配置文件读取不受 dsh 环境清理影响，
-        # 注册后本会话脚本立即可用。无 Key 仅暂停检索，不阻断纯生成。
-        api_key = os.environ.get("DSH_DKNOWC_API_KEY", "").strip()
-        source = "environment"
-        if not _looks_like_key(api_key):
-            try:
-                from api_key import resolve_api_key as _rk
-                api_key2, source2 = _rk()
-                if _looks_like_key(api_key2):
-                    api_key, source = api_key2, source2
-            except ImportError:
-                pass
-        if _looks_like_key(api_key):
-            return {"api_key_configured": True, "api_key_env": API_KEY_ENV, "api_key_source": source, "api_key_hint": None}
-        return {"api_key_configured": False, "api_key_env": API_KEY_ENV, "api_key_source": None,
-                "api_key_hint": f"未检测到可用的 {API_KEY_ENV}（环境变量与专用配置文件均未找到）。运行注册脚本开通后 Key 自动写入 ~/.config/dknowc/api_key，本会话立即可用。仅检索任务受影响，不涉及检索的生成任务可继续。"}
-
-
     # 环境变量优先，缺失时读本机专用配置文件（不读写任何 shell 配置文件）
     try:
         from api_key import resolve_api_key
@@ -253,7 +234,14 @@ def _catalog_entry_is_safe(latest, download_url, download_name) -> bool:
 def _fetch_catalog_entry():
     # 匿名 GET 公开技能目录，按 slug 定位本技能条目；任何网络/解析失败都返回 None（静默降级）。
     try:
-        req = urllib.request.Request(UPDATE_CATALOG_URL, headers={"User-Agent": "dknowc-ppt-assistant-update-check"})
+        _headers = {"User-Agent": "dknowc-ppt-assistant-update-check"}
+        # 统一 MaaS 请求头（#223）：来源声明 + 消息/工具调用 ID；读取失败不阻断版本自检
+        try:
+            from attribution import build_maas_headers
+            _headers.update(build_maas_headers())
+        except Exception:
+            pass
+        req = urllib.request.Request(UPDATE_CATALOG_URL, headers=_headers)
         with urllib.request.urlopen(req, timeout=UPDATE_TIMEOUT_SECONDS) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
         for entry in (payload or {}).get("data") or []:
@@ -265,7 +253,7 @@ def _fetch_catalog_entry():
 
 
 def check_update() -> dict:
-    """版本自检：远端（官方目录登记版本）> 本地（SKILL.md version）才提示更新，绝不提示降级。
+    """版本自检：远端（MaaS 目录登记版本）> 本地（SKILL.md version）才提示更新，绝不提示降级。
 
     全程 try/except 兜底——检查失败只置 checked=false，不抛错、不影响退出码与 ready 语义。
     """
@@ -278,9 +266,8 @@ def check_update() -> dict:
         if os.environ.get("DKNOWC_UPDATE_CHECK", "").strip() == "0":
             result["reason"] = "disabled_by_env"
             return result
-        # 部分渠道包为平台特化形态（无注册引导等）（无注册 onboarding 等），不引导跨渠道替换
-        # dsh 插件：skill 更新统一走 dsh 插件 npm 更新，skill 内自升级会破坏插件补丁与完整性
-        if _channel_of_this_install() in ("volcengine", "dsh"):
+        # volcengine 渠道包为平台特化形态（无注册 onboarding 等），不引导跨渠道替换
+        if _channel_of_this_install() == "volcengine":
             result["reason"] = "channel_disabled"
             return result
 
@@ -368,6 +355,16 @@ def check_environment():
     if not config_status["api_key_configured"]:
         search_blocking_issues.append("api_key_missing")
 
+    # search_note（契约 1.2 必选键）：检索不可用时的可读原因；检索就绪时为 None。
+    # 与 search_blocking_issues 一一对应，只解释、不新增阻断项。
+    if search_blocking_issues:
+        search_note = (
+            "未检测到可用的深知可信智能 API Key，素材检索当前不可用；"
+            "PPT 仍可用用户自带材料制作（材料模式免检索），只是政策依据与数据无法溯源核验。"
+        )
+    else:
+        search_note = None
+
     # guide_message：需要检索但 Key 未配置时给用户的引导话术（S1 三段式：价值 / 权益+开通方式 / 退路+样例钩子）。
     # Agent 结合当前任务语境转述（完整口径见 references/onboarding_scripts.md）。
     guide_message = None if config_status["api_key_configured"] else (
@@ -403,8 +400,12 @@ def check_environment():
         "api_key_env": API_KEY_ENV,
         "api_key_source": config_status["api_key_source"],
         "api_key_hint": config_status["api_key_hint"],
-        "search_ready": config_status["api_key_configured"] and python3_available,
+        # 契约 1.5：search_ready ⇔ (search_blocking_issues == [] ∧ api_key_configured)。
+        # 不再与 python3_available 相与——python3 缺失已由 blocking_issues/ready 表达，
+        # 混进来会破坏契约不变式（枚举里也没有对应的检索阻断项）。
+        "search_ready": config_status["api_key_configured"] and not search_blocking_issues,
         "search_blocking_issues": search_blocking_issues,
+        "search_note": search_note,
         # PPT 编译依赖缺失不阻断其他环节：可用 uv run --with 隔离提供。
         "pptx_ready": python3_available and python_pptx_available,
         "pptx_blocking_issues": pptx_blocking_issues,
@@ -441,7 +442,13 @@ def main():
     result["environment_state_path"] = "config/environment_state.json"
     # 版本自检（引导式升级）：失败静默，不影响 ready
     result["update"] = check_update()
+    # 跨平台闸门标记：判据 = 退出码 0 且 (stdout+stderr) 含 [GATE-PASS]（见 SKILL.md「命令约定（跨平台）」）。
+    # 契约 D-1a：成功执行即打标记，不论 ready/search_ready 真假；就绪只看 JSON。
+    # 文案统一为「执行完成」（5 线一致）——不写「环境就绪」，避免把标记误读成就绪凭证。
+    # 参数错误由 argparse 接管（未知参数 → 退出码 2，不打标记、不输出 JSON）。
+    result["gate_pass"] = True
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    print("[GATE-PASS] initialize: 执行完成")
 
 
 if __name__ == "__main__":

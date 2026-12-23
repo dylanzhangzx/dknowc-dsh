@@ -24,19 +24,37 @@ python3 scripts/check_answer.py \
   --selfcheck ./runs/<任务>-<时间>/tax_selfcheck.json
 ```
 
-退出码 0 才继续；命中项改写，或在 selfcheck 的 `absolute_review` 按行号逐条说明（对象，键=行号）。注意管道会吞退出码，直接跑、别接 `| tail; echo $?`。
+判据 = **退出码 0 且输出含 [GATE-PASS]**（见 SKILL「命令约定（跨平台）」，零输出≠通过）；命中项改写，或在 selfcheck 的 `absolute_review` 按行号逐条说明（对象，键=行号）。注意管道会吞退出码，直接跑、别接 `| tail; echo $?`。
+
+## 核验缺席时的答案与标注（降级）
+
+`verify_claims.py` / `check_answer.py` 不可用，或两轨门禁拦下且无法补齐时，不再出「已核验」报告，按 `reference/degraded-delivery.md` 执行；本节的答案级要求优先于上文五段结构：
+
+- **结论段**：只写「以下为未核验要点摘录，不能作为申报／缴税依据，需人工复核」，逐条结论附「未核验，仅要点摘录」或「需人工复核」；不写「已核实／已核验／确认有效」。
+- **适用条件段**：只写通用条件（身份类别、需核对的口径方向），**不落税率、扣除标准、免征额、期限日、优惠额度等具体数字**；数字位置写「以最新公告或主管税务机关口径为准」。
+- **政策依据段**：列**需核对的政策文件清单**（文件名／文号若来自用户提供或检索元数据须注明来源），不写逐字引文、不挂角标当依据。
+- **算例段**：整段不出；不做税额、滞纳金、减免额计算。
+- **待确认段**：保留，并追加「建议人工复核」与可执行的下一步（稍后重试检索、开通后复核、咨询主管税务机关）。
+- **禁止**：把未核验结论写成已核验结论；把 `tax_answer.txt` 改名成 `.md` 当交付物；把 selfCheck 各项改成 `pass` 去凑门禁；沿用旧 `tax_verify.json`。
 
 ## 自检五项（AI 验收轨，写入 selfcheck JSON）
 
 五项键：`fact_basis`（每个结论有材料依据）/ `binding`（引用绑定到载有该依据的材料）/ `consistency`（结论间无矛盾）/ `freshness`（年度/时效已核对，引用的是目标年度口径）/ `no_gap`（用户问题无遗漏子问题）。
 
-**结构化契约（1.8.2 两轨验收）**：每项写 `{"verdict": "pass|fail|pending", "basis": "判定说明", "evidence": ["可回查证据", …]}`；旧字符串写法（`"通过：说明"`）兼容，但说明文字会被当作唯一证据。**声明"通过"但 evidence 里没有可回查要素（`[n]` 材料编号／`第X条` 条款号／`〔20xx〕` 文号／日期／年份／文件名／GB 标准号）→ 渲染按"证据不足"拦截，不出报告**。`fail` 否决；`pending`（待人工复核）不否决。示例：
+**结构化契约（1.8.2 两轨验收；内核 1.0.3 起加严）**：每项写 `{"verdict": "pass|fail|pending", "basis": "判定说明", "evidence": ["可回查证据", …]}`；旧字符串写法（`"通过：说明"`）兼容，但说明文字会被当作唯一证据。
+
+- **五项必须齐全**：整份缺失、缺项、某项写成散文（内核认不出状态）→ 判「AI 验收未执行」，`exit 15` **不出报告**。某项判不了写 `pending` + 理由，**不要省略该项**。
+- **证据要素**：声明"通过"但 evidence 里没有可回查要素（`[n]` 材料编号／`第X条` 条款号／`〔20xx〕` 文号／日期／年份／文件名／GB 标准号）→ 按"证据不足"拦截（`exit 13`）。
+- **`[n]` 必须命中本次材料集合**（1.0.3 起）：只写裸 `[1]`、或写本次材料里不存在的编号（原因码 `unknown_material_id`），都不算可回查证据。**每项证据务必带条款/文号/日期**，不要只挂角标。
+- `fail` 否决（`exit 12`）；`pending`（待人工复核）不算未执行、不否决。
+
+示例：
 
 ```json
 {
   "fact_basis": {"verdict": "pass", "basis": "每个结论逐字核对到材料段落",
                  "evidence": ["[2] 《财政部 税务总局公告2023年第19号》第一条"]},
-  "binding":    {"verdict": "pass", "basis": "角标挂到载有该依据的材料", "evidence": ["[2]"]},
+  "binding":    {"verdict": "pass", "basis": "角标挂到载有该依据的材料", "evidence": ["[2] 《财政部 税务总局公告2023年第19号》"]},
   "consistency":{"verdict": "pass", "basis": "结论间无矛盾", "evidence": ["[2] 全文单结论"]},
   "freshness":  {"verdict": "pass", "basis": "已核对适用年度", "evidence": ["2023年1月1日至2027年12月31日"]},
   "no_gap":     {"verdict": "pass", "basis": "子问题无遗漏", "evidence": ["[2] 免征范围已覆盖"]}
@@ -58,7 +76,9 @@ python3 scripts/check_answer.py \
 - 角标挂在**直接载有该依据**的材料上；找不到就补搜或写"未检索到直接依据"；
 - claim 的 `quote` 逐字；允许省略号，不得改条件、数字、主体、期限；同条但书/例外一并纳入；
 - quote 写前把前 10 个字在检索 JSON 里 grep 到再写（防凭记忆写"很熟"的条文）；
-- **答案正文不写 Markdown `>` 引用块**（内核无此分支，会按普通段落渲染出字面 `>`）；原文由角标「引用依据」弹窗/材料卡回看。
+- **答案正文不写 Markdown `>` 引用块**（内核不渲染引用块样式，只会剥掉行首 `>` 当普通段落；原文由角标「引用依据」弹窗/材料卡回看）；
+- **角标编号必须落在本次材料范围内**（内核 1.0.3 起）：`依据[12]` 而本次只有 1 篇材料时，`[12]` 按正文原样保留并给 stderr 提示——看到提示必须回查，本意是引用就改成真实编号；
+- 表格单元格里要写字面竖线用 `\|`（如 `不含税\|含税`），内核按 Markdown 转义还原成一格，不会拆列。
 
 ## 渲染与交付
 
@@ -72,10 +92,10 @@ python3 scripts/merge_search_results.py --run "$RUN" \
   --output tax_merged.json
 
 # 渲染内核（上游「溯源核验报告生成器」）只认通用 JSON，先转换再渲染
-python3 {baseDir}/../dk-trace-report/scripts/build_report_input.py "$RUN/tax_merged.json" \
+python3 scripts/build_report_input.py "$RUN/tax_merged.json" \
   --run "$RUN" --output input.json
 
-python3 {baseDir}/../dk-trace-report/scripts/render_trace_html.py "$RUN/input.json" \
+python3 scripts/render_trace_html.py "$RUN/input.json" \
   --run "$RUN" \
   --output "<答案标题 8-20 字短名>.html" \
   --config "$CFG" \
@@ -84,14 +104,17 @@ python3 {baseDir}/../dk-trace-report/scripts/render_trace_html.py "$RUN/input.js
   --self-check-file tax_selfcheck.json \
   --question-file tax_question.txt
 
-（dsh：产物已在会话工作区，直接展示路径）
+（dsh：产物已在会话工作区，直接展示脚本打印的 HTML 绝对路径）
 ```
 
 - 单文件三页：正文（去角标干净版）／溯源核验报告（默认落点）／知识专库；
-- **两轨门禁**：结构核验或 AI 验收任一不过，渲染器退出 1 不写 HTML——按 stderr原因修正后重跑，不产出问题报告；
+- **两轨门禁**：结构核验或 AI 验收任一不过，渲染器直接退出、不写 HTML——按 stderr 原因修正后重跑，不产出问题报告；
+- **退出码**（内核 1.0.3 起）：`10` 无有效角标/角标绑不上、`11` 正文依据缺摘录或不可引用、`12` AI 显式 `fail`、`13` 证据不可回查、`14` 域内核验失败或指纹失效、`15` 自检缺失或缺项；编排脚本可直接按码分支，不必匹配中文串；
 - 核验状态只认 `tax_verify.json`：`record`（answer/evidence 摘要，trust_digest 口径）与当前答案/材料不一致即判“核验记录与当前答案不一致”拦截；不传 `--verify-file` 按“缺少核验记录”未通过处理；
 - run 内重跑**直接覆盖同名**；交付文件名用 8-20 字短名，不带 `_v2`/时间戳/长问句；
 - 交付只给 HTML：`tax_answer.txt`、`tax_verify.json` 留在运行目录备查，不复制成 `.md` 交付；
+- **交付清单**：交付后逐文件列出 delivered 的**绝对路径**（一个文件一行）；**未列路径视为未交付**，只说「报告已生成」不算交付；
+- **核验缺席时**：不出三页「已核验」报告，按 `reference/degraded-delivery.md` 第 5 节选择「无文件交付」或「带横幅说明性 HTML」，并保留逐条未核验标注；
 - 自检不写死计数（材料数/引用数由报告统计）；不写材料编号（渲染器会重编号，用"《文件名》第X条挂在载有该条的材料"描述）；
 - 运行目录内中间文件用短标识 `tax_question.txt` / `tax_answer.txt` / `tax_selfcheck.json`；中间产物不按版本编号。
 

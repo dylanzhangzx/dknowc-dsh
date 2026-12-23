@@ -16,7 +16,7 @@ tax_verify.json               通用校验（地域/税种/时点/来源/引文/
 tax_answer.txt → HTML
 ```
 
-四个产物都写在会话工作区的运行目录：首次用 `--out ./runs/<任务>-<时间>` 建目录，后续用 `--run` 打开同一目录；`--output` 只接裸文件名，同名不覆盖。输出指向 Skill 安装目录（含 `official-docs/`）直接拒绝。
+四个产物都写在会话工作区的运行目录：首次用 `--out ./runs/<任务>-<时间>` 建目录，后续用 `--run` 打开同一目录；`--output` 只接裸文件名，同名不覆盖。**输出不得写到 run 目录之外**（有 `--run` 时＝run 内；无 `--run` 时＝当前工作目录内，越界 exit 2）；Skill 安装目录（含 `official-docs/`）同样拒绝。
 
 ## 1. 问题画像
 
@@ -52,14 +52,14 @@ Agent 也可以手写 profile，再用 `--input` 校验；但 `jurisdiction` 和
 python3 {baseDir}/scripts/source_cards.py \
   --input ./runs/20261120-B01-1/tax_merged.json \
   --profile ./runs/20261120-B01-1/tax_question_profile.json \
-  --out ./runs/20261120-B01-1 --output tax_source_cards.json
+  --run ./runs/20261120-B01-1 --output tax_source_cards.json
 ```
 
 每篇材料变成：
 
 ```json
 {
-  "id": "s1",
+  "id": "1",
   "title": "财政部 税务总局关于增值税小规模纳税人减免增值税政策的公告",
   "issuer": "财政部 税务总局",
   "jurisdiction": "全国",
@@ -109,7 +109,7 @@ python3 {baseDir}/scripts/source_cards.py \
   "id": "c1",
   "type": "direct",
   "text": "2026年增值税小规模纳税人月销售额10万元以下（含本数）免征增值税",
-  "source_ids": ["s1"],
+  "source_ids": ["1"],
   "jurisdiction": "全国",
   "tax_types": ["增值税"],
   "quote": "对月销售额10万元以下（含本数）的增值税小规模纳税人，免征增值税。",
@@ -154,9 +154,13 @@ python3 {baseDir}/scripts/calc_tax.py --mode tax-inclusive --amount 103000 --rat
 
 # 减免额
 python3 {baseDir}/scripts/calc_tax.py --mode reduction --tax 10000 --reduction 50%
+
+# 全年一次性奖金单独计税（奖金÷12 套月度税率表 7 档 + 速算扣除 + 临界点预警）
+python3 {baseDir}/scripts/calc_tax.py --mode bonus --bonus 36000
 ```
 
-日期天数与利息仍可用 `calc_period.py`；税额、滞纳金、价税分离、减免额一律走 `calc_tax.py`，不心算。
+日期天数与利息仍可用 `calc_period.py`；税额、滞纳金、价税分离、减免额、全年一次性奖金一律走 `calc_tax.py`，不心算。
+`--mode bonus` 输出 `rate/quick_deduction/tax/formula/warning/critical_points`；临界点 36,000→36,001 多缴 2,310.10 元，须把 `warning` 写进答案。
 
 ## 5. 通用校验
 
@@ -166,7 +170,7 @@ python3 {baseDir}/scripts/verify_claims.py \
   --sources ./runs/20261120-B01-1/tax_source_cards.json \
   --profile ./runs/20261120-B01-1/tax_question_profile.json \
   --answer ./runs/20261120-B01-1/tax_answer.txt \
-  --out ./runs/20261120-B01-1 --output tax_verify.json
+  --run ./runs/20261120-B01-1 --output tax_verify.json
 ```
 
 检查的是通用不变量，不是具体错题：
@@ -182,13 +186,13 @@ python3 {baseDir}/scripts/verify_claims.py \
 - interpretation 是否同时给出 primary / alternative；
 - 答案里的强断言（免征/免税/减半/不得享受/已经/属于……）是否有 `answer_anchor` 或引用角标。
 
-`verdict` 非 `pass` 不得生成最终报告。
+`verdict` 非 `pass` 不得生成最终报告（判据 = 退出码 0 且输出含 [GATE-PASS]，见 SKILL「命令约定（跨平台）」）。
 
 ## 6. 报告核验状态（两轨验收，不合格不出报告）
 
 渲染内核来自上游「溯源核验报告生成器」（整体继承，不改内核；配置走 `reference/trace_report.config.json`）。
 
-**结论 = 结构核验（脚本）∧ AI 验收（Agent）；任一轨不过，渲染器退出 1 且不写 HTML**——未通过时应该解决问题，而不是输出问题报告；交付物只有“已核验”一种形态。
+**结论 = 结构核验（脚本）∧ AI 验收（Agent）；任一轨不过，渲染器直接退出且不写 HTML**（内核 1.0.3 起按原因分码：`10` 角标、`11` 缺摘录、`12` AI 否决、`13` 证据不可回查、`14` 域内核验、`15` 自检缺失或缺项）——未通过时应该解决问题，而不是输出问题报告；交付物只有“已核验”一种形态。**AI 验收五项必须齐全**：缺失/缺项/散文按“未执行”拦（`exit 15`）；每项 evidence 里的 `[n]` 必须命中本次材料集合。
 
 - **结构核验（脚本轨）**：角标全绑、每条正文依据有可展开摘录、不可引用材料不作依据、自检格式合法且“通过”带可回查证据、域内核验记录指纹有效（`tax_verify.json` 缺失/fail/失效即拦）。
 - **AI 验收（Agent 轨）**：五项结构化 selfCheck（见 `answer-and-report.md`），`fail` 否决；声明“通过”但证据无可回查要素 → “证据不足”按结构违约拦截；`pending` 只待复核不否决。AI 轨不能翻案脚本轨。
@@ -197,9 +201,11 @@ python3 {baseDir}/scripts/verify_claims.py \
 
 **域内核验记录（`--verify-file`）**：`verify_claims.py` 落盘 `{verdict, issues, record:{answer_digest, evidence_digest, verdict}}`——`record` 由 `trust_digest.py` 计算（答案角标规范化摘要 + 证据 (编号,源网址) 集合摘要，证据侧复刻渲染器 renumber 后的编号），渲染时与当前答案/材料复算比对，不一致即“核验记录与当前答案/证据不一致”拦截；改了答案、补查换了材料必须重跑 `verify_claims.py` 再渲染，不允许拿旧记录出“已核验”。
 
+**脚本不可用时不伪造、不硬过**：`verify_claims.py` / `check_answer.py` 缺失、解释器不可用、零输出、报错退出或输出无 `[GATE-PASS]`，一律按「核验不可用」处理——不得手写 `tax_verify.json`、不得把 selfCheck 改成 `pass`、不得沿用旧绿标，也不得因此输出「已核验」报告；转 `reference/degraded-delivery.md` 降级交付（只给未核验要点摘录并逐条标注）。
+
 ## 7. 和 `check_answer.py` 的分工
 
 - `verify_claims.py`：结论图校验，核心闸门。
 - `check_answer.py`：措辞检查（绝对化、未注明假设、台账数量等），辅助闸门。
 
-两个都过，才生成报告。画像/材料/结论/校验四个 JSON 与答案原文一并落盘，便于复核与问题复盘。
+两个都过，才生成报告；任一个不可用（脚本缺失、解释器不可用、零输出、报错、无 `[GATE-PASS]`）→ 按 `reference/degraded-delivery.md` 降级，不生成「已核验」报告。画像/材料/结论/校验四个 JSON 与答案原文一并落盘，便于复核与问题复盘。

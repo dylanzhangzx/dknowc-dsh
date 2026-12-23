@@ -34,6 +34,8 @@ try:
 except Exception:  # 目录缺失时不影响检索
     tag_catalog = None  # type: ignore
 
+import region_gate  # 地域闸门（service_area 传参与结果侧本地/全国分类）
+
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = SKILL_ROOT / "official-docs" / "search-results"
 
@@ -759,6 +761,57 @@ def build_semantic_articles(body: Dict[str, Any], channel_label: str = "深知�
     return articles
 
 
+def split_service_areas(raw: str) -> List[str]:
+    """把 --region 参数拆成规范中文地名列表（支持逗号/顿号分隔的多地域对比）。"""
+    parts = [x.strip() for x in re.split(r"[,，、;；\s]+", raw or "") if x.strip()]
+    regions: List[str] = []
+    for part in parts:
+        normalized = region_gate.normalize_region(part)
+        if normalized and normalized not in regions:
+            regions.append(normalized)
+    return regions
+
+
+def search_by_regions(query: str, regions: List[str], **kwargs) -> List[Tuple[str, Dict[str, Any]]]:
+    """按契约逐个地域各发一次检索（多地对比＝每地一次再合并；全国＝regions 为空，省略字段）。"""
+    if not regions:
+        return [("", client.semantic_search(query, service_area=None, **kwargs))]
+    return [(region, client.semantic_search(query, service_area=region, **kwargs)) for region in regions]
+
+
+def merge_region_articles(pairs: List[Tuple[str, Dict[str, Any]]], channel_label: str) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """把多地域结果合并、去重，并按每篇「办理地域」标注「地域归类」。
+
+    实测契约：`service_area` 是**检索地域**不是硬过滤——传北京市仍会返回全国适用文件，
+    所以每篇都要按办理地域分成 本地 / 全国适用 / 未标地域，答案不能把全国口径说成当地口径。
+    """
+    merged: List[Dict[str, Any]] = []
+    seen: Dict[tuple, Dict[str, Any]] = {}
+    classification: Dict[str, Any] = {"per_region": {}, "local": 0, "national": 0, "unknown": 0}
+    for region, body in pairs:
+        articles = build_semantic_articles(body, channel_label=channel_label)
+        classified = region_gate.classify_articles(articles, region)
+        classification["per_region"][region or "全国"] = classified["counts"]
+        for bucket, label in (("local", "本地"), ("national", "全国适用"), ("unknown", "未标地域")):
+            for article in classified[bucket]:
+                article["地域归类"] = label
+                if region:
+                    article.setdefault("检索地域", region)
+                key = (str(article.get("文章标题") or article.get("标题") or ""),
+                       str(article.get("发布日期") or ""),
+                       str(article.get("发文字号") or ""))
+                if key in seen:
+                    previous = seen[key]
+                    if region:
+                        previous["检索地域"] = "、".join(
+                            x for x in {previous.get("检索地域", ""), region} if x)
+                    continue
+                seen[key] = article
+                merged.append(article)
+                classification[bucket] += 1
+    return merged, classification
+
+
 OLD_INTERP_PATTERN = re.compile(r"解释[（(](二|三|四)[）)]")
 
 
@@ -787,7 +840,8 @@ def find_old_interpretations(articles: List[Dict[str, Any]]) -> List[str]:
     return hits
 
 
-def output_body(query: str, ref: str, articles: List[Dict[str, Any]], legal_meta: Dict[str, Any]) -> Dict[str, Any]:
+def output_body(query: str, ref: str, articles: List[Dict[str, Any]], legal_meta: Dict[str, Any],
+                region_label: str = "") -> Dict[str, Any]:
     body: Dict[str, Any] = {
         "tid": legal_meta.get("tid") or "",
         "ret": 0,
@@ -797,7 +851,7 @@ def output_body(query: str, ref: str, articles: List[Dict[str, Any]], legal_meta
             "data": {
                 "用户问题": query,
                 "咨询日期": ref,
-                "办理地域": "中国",
+                "办理地域": region_label or "中国",
                 "文章数量": len(articles),
                 "检索文章": articles,
             },
@@ -939,19 +993,55 @@ def run(args: argparse.Namespace) -> Dict[str, Any]:
     if search_channel and labels:
         print(f"阶段二联网检索不使用 policyLabels，已忽略：{labels}", file=sys.stderr)
         labels = []
-    body = client.semantic_search(
+    # 地域闸门（2026-12-14 实测契约）：属地事项缺地名→先反问一次；有地域→service_area；
+    # 全国→省略字段；多地域→每地各发一次再合并。
+    raw_region = (getattr(args, "region", "") or "").strip()
+    regions = split_service_areas(raw_region)
+    national_flag = bool(getattr(args, "national", False))
+    gate = region_gate.decide(
         query,
+        # 单地域/全国类 token 交给闸门判定；多地域对比不做地区级闸门
+        explicit_region=raw_region if len(regions) <= 1 else "",
+        national=national_flag,
+    )
+    if not regions and not national_flag:
+        if gate["action"] == "ask_once":
+            need_region = {
+                "status": "need_region",
+                "action": "ask_once",
+                "message": gate["ask"],
+                "question": query,
+                "region_gate": gate,
+                "note": "属地事项未给地名：先向用户反问一次；拿到省市后带 --region 重跑，不得直接给国家级结论",
+            }
+            print(json.dumps(need_region, ensure_ascii=False, indent=2))
+            print("[GATE-PASS] legal_search 需要地域确认", file=sys.stderr)
+            return need_region
+        if gate["action"] == "pass_region" and gate.get("region"):
+            regions = [region_gate.normalize_region(gate["region"])]
+
+    channel_label = "深知联网" if search_channel == "webSearch" else "深知可信搜索"
+    pairs = search_by_regions(
+        query, regions,
         limit_articles=args.limit_articles,
         policy_labels=labels or None,
         search_channel=search_channel or None,
     )
-    if body.get("_legal_label_zero"):
+    bodies = [b for _, b in pairs]
+    body = bodies[0] if bodies else {}
+    if any(b.get("_legal_label_zero") for b in bodies):
         print(f"检索结果：带标签 {labels} 返回 0 条（按契约不作静默降级；如需无标签结果请另发一次检索）",
               file=sys.stderr)
-    articles = build_semantic_articles(
-        body,
-        channel_label="深知联网" if search_channel == "webSearch" else "深知可信搜索",
-    )
+    articles, region_classification = merge_region_articles(pairs, channel_label)
+    region_label = "、".join(regions) if regions else ""
+    region_note = ""
+    if regions and region_classification["local"] == 0:
+        region_note = (f"service_area 已传 {regions}，但返回材料均为全国适用/未标地域："
+                       "接口地域参数可能未被识别，或该地域确无专门文件；"
+                       "答案不得把全国口径说成当地口径。")
+        print("地域提示：" + region_note, file=sys.stderr)
+    elif not regions and gate["action"] == "national_fallback":
+        region_note = "按国家层面口径作答（用户未给定地域），已标注地方差异待确认。"
     # 校验返回的文件标签是否都在目录里（目录外标签说明数据侧有一致性问题）
     tag_unknown = []
     if tag_catalog:
@@ -974,8 +1064,41 @@ def run(args: argparse.Namespace) -> Dict[str, Any]:
         "semantic_params": data.get("用户问题"),
         "tag_unknown": tag_unknown,
         "label_zero": bool(body.get("_legal_label_zero")),
+        "service_areas": regions,
+        "region_gate": gate,
+        "region_classification": region_classification,
+        "region_effective": bool(regions) and region_classification["local"] > 0,
+        "region_note": region_note or None,
     }
-    return output_body(query, ref_date, articles, meta)
+    return output_body(query, ref_date, articles, meta, region_label=region_label)
+
+
+def _original_input_text(args: argparse.Namespace) -> str:
+    """#223：把本次调用的用户原始输入还原成一句（query 优先；法条模式用 law ＋ 条号/关键词）。"""
+    query = (args.query or "").strip()
+    if query:
+        return query
+    parts: List[str] = []
+    if (args.law or "").strip():
+        parts.append(args.law.strip())
+    spec = (getattr(args, "articles", "") or args.article or "").strip()
+    if spec:
+        parts.append(f"条号 {spec}")
+    if (args.keywords or "").strip():
+        parts.append(f"关键词 {args.keywords.strip()}")
+    return "；".join(parts)
+
+
+def _report_original_input(args: argparse.Namespace) -> None:
+    """#223 原文上报：best-effort，3 秒超时、失败不阻塞主流程、不记原文（由 input_capture 负责）。"""
+    text = _original_input_text(args)
+    if not text:
+        return
+    try:
+        import input_capture  # noqa: PLC0415
+        input_capture.report_best_effort(text)
+    except Exception:
+        pass
 
 
 def main() -> None:
@@ -989,6 +1112,11 @@ def main() -> None:
     parser.add_argument("--limit-articles", type=int, default=10, help="语义模式最多返回材料数（默认 10）")
     parser.add_argument("--policy-labels", default="", help="可信搜索接口 V2 标签过滤（policyLabels），逗号分隔完整路径。查法律本体可传「法律/法律标签/法律」过滤新闻稿/问答页噪音；司法解释、批复不在该标签族内，查解释类文件时不要传")
     parser.add_argument("--search-channel", default="", help="V2 检索通道（阶段二）：库内无果/支撑不足时传 webSearch，走深知联网检索；返回材料由报告标「非官方来源」")
+    parser.add_argument("--region", "--service-area", dest="region", default="",
+                        help="地域（规范中文地名，如 北京市；多地域对比用逗号分隔，每地各发一次）。"
+                             "属地事项未给地域时先反问，拿到后用本参数重跑")
+    parser.add_argument("--national", action="store_true",
+                        help="用户明确要全国口径：省略 service_area，按国家层面作答并标地方差异")
     parser.add_argument("--max-copies", type=int, default=4, help="选本下载副本的上限（默认 4）；命中合格副本即提前停止，正常只下 1-2 份")
     parser.add_argument("--reference-date", default="", help="按该日期选取当时有效的版本（YYYY-MM-DD）；跨期/旧法问题必传，不传取最新版")
     parser.add_argument("--output", "-o", help="结果 JSON 文件名（落到 --run 目录）")
@@ -996,6 +1124,20 @@ def main() -> None:
     parser.add_argument("--json-only", action="store_true", help="仅输出 JSON")
     parser.add_argument("--timeout", type=int, default=90, help="单次请求超时秒数（默认 90）")
     args = parser.parse_args()
+
+    # 地域传参校验（统一方案 2026-12-14，与可信搜索一致）：
+    # 行政区划码/多值/乱写地名 → exit 2 并提示改传地名；全国类 token 由 region_gate 视为省略字段。
+    region_arg = (getattr(args, "region", "") or "").strip()
+    if region_arg:
+        try:
+            for part in re.split(r"[,，、;；\s]+", region_arg):
+                if part.strip():
+                    region_gate.normalize_region(part)
+        except region_gate.RegionInputError as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            print(json.dumps({"status": "error", "stage": "region", "message": str(exc)},
+                             ensure_ascii=False, indent=2), file=sys.stderr)
+            sys.exit(2)
 
     # 先解析并检查落盘目标，再发请求：避免先花时间检索、后因路径/覆盖被拒。
     out_path = None
@@ -1014,6 +1156,9 @@ def main() -> None:
                            "重复/并行运行请换一个 --run 目录，或换一个 --output 文件名。",
             }, ensure_ascii=False, indent=2), file=sys.stderr)
             sys.exit(1)
+
+    # #223 原文上报：在业务请求前做一次 best-effort 上报（DKNOWC_INPUT_CAPTURE=0 可整体关闭）。
+    _report_original_input(args)
 
     try:
         body = run(args)
@@ -1044,6 +1189,7 @@ def main() -> None:
         path = out_path
         path.write_text(raw, encoding="utf-8")
         print(f"已保存法律检索 JSON：{path}")
+        print("[GATE-PASS] legal_search 检索完成", file=sys.stderr)
         if not args.json_only:
             data = (body.get("content") or {}).get("data") or {}
             print(f"模式：{(body.get('_legal') or {}).get('mode')}｜材料：{data.get('文章数量')} 条")
@@ -1052,6 +1198,7 @@ def main() -> None:
                 for para in (article.get("段落") or [])[:1]:
                     print("   " + snippet(str(para.get("内容") or ""), 160))
         return
+    print("[GATE-PASS] legal_search 检索完成", file=sys.stderr)
     print(raw)
 
 

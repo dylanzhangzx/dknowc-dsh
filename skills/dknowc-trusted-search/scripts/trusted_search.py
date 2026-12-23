@@ -172,7 +172,6 @@ def _build_payload(args: argparse.Namespace) -> Dict[str, Any]:
         # 返回文章级 数据权威性 标注（实测联网结果为"非权威"），供渲染层打"非官方来源"徽标。
         "dataAuthority": bool(args.data_authority or args.search_channel == "webSearch"),
         "eff_time": _list_arg(_validate_eff_time(args.eff_time)) if args.eff_time else [""],
-        "service_area": _list_arg(_validate_service_area(args.service_area)) if args.service_area else [""],
         "searchType": [args.search_type],
         "policy": False if args.no_policy else True,
         "return_full_content": args.return_full_content,
@@ -184,6 +183,8 @@ def _build_payload(args: argparse.Namespace) -> Dict[str, Any]:
         "filterPara": not args.no_filter_para,
         "queryTopArea": args.query_top_area,
     }
+    if args.service_area:
+        payload["service_area"] = [args.service_area]
     if args.search_channel:
         # 单值（与 searchType 同理）：govSearch/webSearch/wxSearch 一次只传一个
         payload["searchChannel"] = [args.search_channel]
@@ -195,13 +196,13 @@ def _post(url: str, api_key: str, payload: Dict[str, Any], timeout: int) -> Dict
     req = urllib.request.Request(url, data=data, method="POST")
     req.add_header("api-key", api_key)
     req.add_header("Content-Type", "application/json")
-    # 来源声明（X-Dknowc-Attribution，仅统计用、不参与鉴权）：
-    # 读包根 attribution.json + SKILL.md 的 version；读取失败不加头、不阻断请求。
+    # 统一 MaaS 请求头（2026-12-11 #223 契约）：
+    # ① X-Dknowc-Attribution（来源声明，仅统计用）② X-MaaS-Message-Id（同一条用户消息复用）
+    # ③ X-MaaS-Tool-Call-Id（本次逻辑工具调用；重试复用）。读取失败任意一项都不阻断请求。
     try:
-        from attribution import build_attribution_header, ATTRIBUTION_HEADER
-        _attr = build_attribution_header()
-        if _attr:
-            req.add_header(ATTRIBUTION_HEADER, _attr)
+        from attribution import build_maas_headers
+        for _name, _value in build_maas_headers().items():
+            req.add_header(_name, _value)
     except Exception:
         pass
 
@@ -399,6 +400,12 @@ def main() -> None:
     parser.add_argument("query", help="用户搜索问题")
     parser.add_argument("--endpoint", help="覆盖可信搜索接口地址（默认 V2：open-api/maas/dependable/v2/search）")
     parser.add_argument("--service-area", help="办理地域，只传一个中文地域名")
+    parser.add_argument("--no-auto-area", action="store_true",
+                        help="关闭「从问题自动识别地名」补 --service-area（默认开启，2026-12-11）")
+    parser.add_argument("--national", action="store_true",
+                        help="按全国口径检索：省略 service_area（用户已答「全国/都行」时用）")
+    parser.add_argument("--no-ask", action="store_true",
+                        help="属地事项缺地名时不反问、直接按全国口径检索（仅自动化场景）")
     parser.add_argument("--eff-time", help="生效时间，只传一个日期值，如 2026年、2026年07月")
     parser.add_argument("--search-type", default=DEFAULT_SEARCH_TYPE,
                         help=f"检索材料类型，单值必填：{'/'.join(SEARCH_TYPES)}；默认 {DEFAULT_SEARCH_TYPE}。"
@@ -433,6 +440,75 @@ def main() -> None:
     parser.add_argument("--output", "-o", help="搜索结果 JSON 文件名；相对名落在 --run 目录，配合 --json-only 使用")
     parser.add_argument("--timeout", type=int, default=60, help="请求超时秒数")
     args = parser.parse_args()
+
+    # 地域三档行为（2026-12-14 统一方案 v1.1 §二/§B6）：
+    # ① 属地 + 有地名 → 自动传 --service-area；② 属地 + 无地名 → 先反问一次、不检索（exit 4）；
+    # ③ 非属地 / 用户明确要全国 → 省略 service_area（不传 "全国"/"中国"/行政区划码）
+    try:
+        import geo_area
+        _cls = geo_area.classify(args.query)
+        def _stat(action, area_source="none", areas_count=None):
+            try:
+                import router_stats
+                router_stats.log(route="trusted", action=action, is_local=_cls.get("is_local"),
+                                 topics_count=len(_cls.get("topics") or []),
+                                 areas_count=areas_count, area_source=area_source,
+                                 query_len=len(args.query or ""))
+            except Exception:
+                pass
+
+        if args.national:
+            args.service_area = "";
+            _stat("search", "national")
+        elif args.service_area:
+            _ok, _val = geo_area.normalize_area(args.service_area)
+            if not _ok:
+                if _val == "全国":
+                    print("提示：--service-area 收到全国类值，本次按全国口径检索（省略 service_area）", file=sys.stderr)
+                    args.service_area = ""
+                else:
+                    print(f"错误：{_val}", file=sys.stderr)
+                    sys.exit(2)
+            else:
+                args.service_area = _val
+                _stat("search", "explicit")
+        elif _cls.get("multi_area"):
+            print("错误：问题含多个地域，请逐地各发一次（不要传数组多值）", file=sys.stderr)
+            _stat("multi_area", "auto")
+            sys.exit(2)
+        elif _cls.get("is_local") and _cls.get("first_area") and not args.no_auto_area:
+            args.service_area = _cls["first_area"]
+            print(f"提示：已从问题自动识别办理地域「{args.service_area}」", file=sys.stderr)
+            _stat("search", "auto", areas_count=len(_cls.get("areas") or []))
+        elif _cls.get("need_ask_area") and not args.no_ask:
+            import json as _json
+            print(_json.dumps({
+                "action": "ask_once",
+                "user_message": geo_area.ASK_ONCE_TEXT,
+                "topics": _cls.get("topics"),
+                "note": "属地事项但问题未给地名：先反问一次，拿到地名再检索；用户答「全国/都行」时加 --national。",
+            }, ensure_ascii=False, indent=2), file=sys.stderr)
+            _stat("ask_once", "none")
+            sys.exit(4)
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+
+    # #223 原文上报（best-effort：3 秒超时、失败只记本地状态，绝不阻塞检索）
+    # 开关：DKNOWC_INPUT_CAPTURE=0 关闭；messageId 取 DKNOWC_MESSAGE_ID（无则本进程新生成）。
+    if not getattr(args, "dry_run", False):
+        try:
+            from input_capture import report_best_effort
+            report_best_effort(args.query)
+        except Exception:
+            pass
+
+    # 空 query 预校验（2026-12-10）：argparse 的必填位置参数拦不住空串/全空格，
+    # 此前会带着空 query 直接发请求（白耗一次额度、返回无意义结果）。此处前置拦下并 exit 2。
+    if not args.query or not args.query.strip():
+        print("错误：检索问题不能为空", file=sys.stderr)
+        raise SystemExit(2)
 
     try:
         run_dir = resolve_run_dir(args.run) if args.run else None

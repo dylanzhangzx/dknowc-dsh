@@ -1,14 +1,14 @@
 # 深知税务助手（dsh 版）
 
-> 版本 v1.0.4（2026-11-20，运行目录隔离 + 报告两档核验，未封版）｜中国大陆税务领域的可信政策检索与问答 Skill
+> 版本 v1.0.13（2026-12-23，内核 1.0.9）｜中国大陆税务领域的可信政策检索与问答 Skill
 
 **入口**：`SKILL.md`（路由与底线规则）→ 按需读 `reference/` 下各文档。
 
 ## 快速开始
 
 ```bash
-python3 {baseDir}/scripts/initialize.py          # Key 与环境检查
-python3 {baseDir}/scripts/tax_search.py --query "增值税 小规模纳税人 免征增值税 月销售额 标准 2023" \
+python3 scripts/initialize.py          # Key 与环境检查
+python3 scripts/tax_search.py --query "增值税 小规模纳税人 免征增值税 月销售额 标准 2023" \
   --policy-labels "政策/主题标签/财政、金融、审计/税务" \
   --out ./runs/demo-$(date +%Y%m%d-%H%M%S) --output tax_search.json
 ```
@@ -28,8 +28,10 @@ scripts/
   verify_claims.py       结论图通用校验（交付前闸门，写摘要绑定）
   run_dir.py             运行目录管理（--out/--run；拒绝写入 Skill 安装目录）
   path_guard.py          读写路径守卫（输入可读任意处，输出拒绝 Skill 目录）
+  render_trace_html.py / build_report_input.py / trust_digest.py /
+  run_paths.py / chart_embed.py   渲染内核（上游「溯源核验报告生成器」整体继承，不改内核）
   check_answer.py        措辞检查（税务版）
-  merge_search_results.py 检索产物程序化合并（渲染内核由兄弟 skill dk-trace-report 提供）
+  merge_search_results.py / render_trace_html.py
   initialize.py / api_key.py / attribution.py / register_key.mjs
 reference/               retrieval-v2（检索前必读）/ retrieval-policy / tags /
                          answer-and-report / capability-layer / troubleshooting /
@@ -51,4 +53,4 @@ reference/               retrieval-v2（检索前必读）/ retrieval-policy / t
 
 ## 测试证据
 
-测试记录与原始证据由维护仓库保存（不入 skill 包）：最小验证记录、12 题 A/B 测试报告、10 题实测记录与 74 份原始检索 JSON。
+测试记录与原始证据由维护仓库保存（不入 skill 包）：最小验证记录、12 题 A/B 测试报告、部分宿主 10 题实测记录与 74 份原始检索 JSON。

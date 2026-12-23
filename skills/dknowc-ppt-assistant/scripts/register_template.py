@@ -54,6 +54,21 @@ from collections import OrderedDict
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+# 2026-12-14：跨布局导入引导。部分宿主 精简版把 `svg_to_pptx/` 等包摊平到包根，
+# 而本脚本所在 `scripts/` 下有一个同名薄封装 `svg_to_pptx.py`；脚本运行时 `scripts/` 在
+# sys.path 首位会把包遮蔽成模块 → 循环导入报错。把**包根放在 scripts 之前**即可两种布局都对：
+#   包根：包目录（`svg_to_pptx/`）优先于同名模块；scripts：仍可解析 console_encoding / config。
+import sys as _sys
+from pathlib import Path as _Path
+
+_SKILL_ROOT = _Path(__file__).resolve().parent.parent
+_SCRIPTS_DIR = _Path(__file__).resolve().parent
+for _p in (str(_SCRIPTS_DIR), str(_SKILL_ROOT)):
+    while _p in _sys.path:
+        _sys.path.remove(_p)
+_sys.path.insert(0, str(_SCRIPTS_DIR))
+_sys.path.insert(0, str(_SKILL_ROOT))
+
 from console_encoding import configure_utf8_stdio
 from config import CANVAS_FORMATS
 

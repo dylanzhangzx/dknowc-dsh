@@ -3,7 +3,9 @@
 
 约定：
 - `--run` 指定本次运行的独立目录；目录已存在时复用（同名中间产物直接覆盖）；
-- 相对输出名一律落在 run 目录；绝对输出也必须是 Skill 安装目录之外；
+- **输出路径必须收敛到允许根**（1.0.8 S9）：有 `--run` 时＝run 目录，无 `--run` 时＝当前工作目录；
+  相对名与绝对路径经 `resolve()` 后都要 `relative_to(允许根)`，逃逸一律拒绝（`../`、run 外绝对路径、
+  指向 run 外的软链都拒）；另保留「不得写入 Skill 安装目录」双保险；
 - 中间产物（检索 JSON、报告草稿）不按版本编号：内部重跑覆盖同名文件；
   交付版本编号只由交付脚本在**用户目录**按"已有同名且内容不同"决定；
 - 输入允许绝对路径或 run 目录内相对路径；为兼容旧产物，也允许从 Skill 目录读取。
@@ -14,7 +16,25 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable, Optional
 
-SKILL_ROOT = Path(__file__).resolve().parent.parent
+def _find_skill_root(start: Path) -> Path:
+    """1.0.4：安装根判定＝从脚本所在目录**向上找最近的含 SKILL.md 的目录**。
+
+    - 普通单 skill（`<skill>/scripts/`）→ `<skill>`；
+    - 组合包（`<pkg>/common/trace-report/scripts/`）→ `<pkg>`（包根，保护范围不再缩到 `common/`）；
+    - 多 skill 宿主（Agent 包 `skills/<子技能>/scripts/`）→ **最近的子技能根**（各子技能各有 SKILL.md）。
+    找不到 SKILL.md 时回落 1.0.3 口径（脚本目录的上一级，即 <skill>/），保证行为可预期。
+    """
+    cur = start
+    for _ in range(8):
+        if (cur / "SKILL.md").is_file():
+            return cur
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return start.parent
+
+
+SKILL_ROOT = _find_skill_root(Path(__file__).resolve().parent)
 
 
 class RunPathError(ValueError):
@@ -64,6 +84,13 @@ def resolve_output_path(value: Optional[str], run_dir: Optional[Path],
     allowed = {suffix.lower() for suffix in suffixes}
     if target.suffix.lower() not in allowed:
         target = target.with_suffix(default_suffix)
+    # 1.0.8（S9 路径逃逸）：产物必须落在允许根内——有 --run 时＝run 目录；无 --run 时＝当前工作目录。
+    # 此前只排除 Skill 安装目录，`--output ../x.html` 或任意绝对路径都能写出 run 之外（L2 实测 S9 fail）。
+    allowed_root = (run_dir if run_dir is not None else Path.cwd()).resolve()
+    if not is_within(target, allowed_root):
+        # 提示按「有没有 run」区分，避免把「相对名缺 --run」误报成越界
+        hint = f"（允许根：{allowed_root}）" if run_dir is not None else "（未指定 --run，允许根为当前工作目录；请用 --run 指定运行目录）"
+        raise RunPathError(f"产物必须写在运行目录内: {target} {hint}")
     if target == SKILL_ROOT or is_within(target, SKILL_ROOT):
         raise RunPathError(f"产物不能写入 Skill 安装目录: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)

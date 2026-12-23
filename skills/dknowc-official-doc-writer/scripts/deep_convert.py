@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
+
 # 工作区根：dsh 场景通过环境变量 DKNWOC_WS_ROOT 指向会话工作区，未设置时回退到 cwd
 import os as _os
 _ws = _os.environ.get("DKNWOC_WS_ROOT")
@@ -43,7 +44,6 @@ if not _ws:
     _sid = _os.environ.get("DSH_SESSION_ID", "")
     _ws = str(Path(_os.getcwd()) / "dknowc-output" / (_sid[:8] if _sid else "_default"))
 WS_ROOT = Path(_ws).resolve()
-
 SEARCH_RESULTS_DIR = WS_ROOT / "official-docs" / "search-results"
 
 
@@ -92,7 +92,13 @@ def first_value(item: dict, *keys: str) -> str:
 
 
 def extract_articles(data) -> list:
-    """从深度搜索返回中取出文章列表（searches[].result + common_articles，去重摊平）。"""
+    """从深度搜索返回中取出文章列表。
+
+    兼容两种结构：
+    - v3：searches[].result + common_articles 去重摊平（每篇带 deep_group 分组）；
+    - V2：data.检索文章 已是去重后的最终集，直接使用（不与 searches/common_articles 相加，
+      否则会重复计数——官方文档明确要求统计只读检索文章）。
+    """
     body = data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), dict) else {}
     seen = set()
     out: list = []
@@ -110,6 +116,23 @@ def extract_articles(data) -> list:
         if group:
             item["deep_group"] = group
         out.append(item)
+
+    final = body.get("检索文章")
+    if isinstance(final, list) and final:
+        # V2：检索文章即最终集，官方无子查询分组字段，故不写 deep_group
+        # （deep_group 语义是"服务端子查询"，被 build_trace_json 当 search_key 兜底用；
+        #  在这里塞文章类型会让溯源的"搜索条件"列显示成 policy/QA，属语义错配）。
+        # 材料类型由 deep_group_type 单独携带，供下游需要时区分。
+        for article in final:
+            if not isinstance(article, dict):
+                continue
+            before = len(out)
+            add(article)
+            if len(out) > before:
+                kind = clean_text(first_value(article, "文章类型"))
+                if kind:
+                    out[-1]["deep_group_type"] = kind
+        return out
 
     for search in body.get("searches") or []:
         if not isinstance(search, dict):
@@ -145,6 +168,9 @@ def convert(data, area: str, purpose: str) -> dict:
             para_id += 1
 
         article = {
+            # 1.0.7 A4（2026-12-15）：透传检索返回的**真实 文章Id**。
+            # 无 URL 材料的指纹身份只能用 文章Id，不能用序号/标题（换序即变指纹）。
+            "文章Id": clean_text(first_value(raw, "文章Id", "articleId", "article_id", "docId", "doc_id")),
             "文章标题": title,
             "发布日期": clean_text(first_value(raw, "发布日期", "date")),
             "数据源": clean_text(first_value(raw, "数据源", "source")) or "未知来源",
@@ -178,6 +204,9 @@ def convert(data, area: str, purpose: str) -> dict:
             article["快照链接"] = snapshot
         if raw.get("deep_group"):
             article["deep_group"] = raw["deep_group"]
+        # V2 特有：材料类型（policy/govSite/affair/QA）。仅作附加信息，不参与分组键语义。
+        if raw.get("deep_group_type"):
+            article["deep_group_type"] = raw["deep_group_type"]
         articles.append(article)
 
     knowledge_base = first_value(data, "knowledgeBase", "knowledge_base_url") if isinstance(data, dict) else ""
@@ -224,10 +253,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="深度搜索（deep-query/v3）返回 → 与 dkag_search.py --clean 同构的形态")
     parser.add_argument("input", help="深度搜索完整返回 JSON 文件（deep-query/v3 形态）")
-    parser.add_argument("--area", default="", help="本次检索地域（写入 search_meta.area）")
+    parser.add_argument("--service-area", "--area", dest="service_area", default="",
+                        help="本次检索地域（写入 search_meta.area）：中文地名，短名自动归一；「全国/中国」按国家口径记为空串")
     parser.add_argument("--purpose", default="", help="搜索方案中的搜索目的（内部字段，不向用户展示）")
     parser.add_argument("--output", "-o", help="输出文件名，默认写入 official-docs/search-results/")
     args = parser.parse_args()
+    try:
+        from region_gate import normalize_region, RegionInputError
+        _region = normalize_region(getattr(args, "service_area", "") or "")
+    except RegionInputError as exc:
+        print(f"[地域参数错误] {exc}", file=sys.stderr)
+        raise SystemExit(2)
 
     raw = Path(args.input).expanduser()
     if not raw.is_absolute():
@@ -239,7 +275,7 @@ def main() -> None:
     except json.JSONDecodeError as exc:
         raise SystemExit(f"错误：{raw.name} 不是合法 JSON（{exc}）。请把深度搜索返回**完整原样**保存为文件。") from None
 
-    converted = convert(data, args.area, args.purpose)
+    converted = convert(data, _region, args.purpose)
     articles = converted["articles"]
     if not articles:
         raise SystemExit(

@@ -1,5 +1,7 @@
 # 深知法律助手（dsh 版）
 
+**当前版本：1.0.12（2026-12-23 同号重封 3：地域校验修复 ＋ 内核 1.0.9）** ｜ 内核：溯源核验报告生成器 1.0.9
+
 用深知的检索与政策数据接口处理法律需求：查法条、做法律问答、核对司法解释、核验合同/合规依据，最终交付一份可逐条回看原文的**溯源核验报告**。
 
 本版本不内置 API Key：优先读环境变量 `DKNOWC_API_KEY`，宿主读不到时自动读本机专用配置文件 `~/.config/dknowc/api_key`（Windows 为 `%APPDATA%/dknowc/api_key`）；未配置时按 `reference/onboarding_scripts.md` 引导开通。
@@ -43,31 +45,32 @@ scripts/
   build_report_input.py      检索/合并产物 → 通用 JSON 入口适配
   run_paths.py               运行目录与产物路径（内核共用）
   merge_search_results.py    多路结果合并（多法/多条号）
+
   register_key.mjs           手机号验证码注册/查回 Key
   attribution.py             X-Dknowc-Attribution 来源声明
 reference/                   开通引导、结论台账模板、独立复核提示词等
 tests/                       回归测试（计算口径、结论台账、来源行）
 resources/                   离线 ECharts（图表并入报告时使用）
-会话工作区 run 目录（--run）  检索产物、画像、台账、校验记录与最终 HTML（不写 Skill 安装目录）
+会话工作区 run 目录（--run）  检索产物、画像、台账、校验记录与最终 HTML（不得写到 run 目录之外 / 不写 Skill 安装目录）
 ```
 
 ## 快速开始
 
 ```bash
-python3 {baseDir}/scripts/initialize.py
+python3 scripts/initialize.py
 
-python3 {baseDir}/scripts/legal_search.py \
+python3 scripts/legal_search.py \
   --law "中华人民共和国劳动合同法" --article 47 \
   --query "劳动合同法第四十七条经济补偿的计算标准" \
   --output legal_labor_47.json
 
 # 同一部法多个条号：一次解析、一次下载、切出多条
-python3 {baseDir}/scripts/legal_search.py \
+python3 scripts/legal_search.py \
   --law "中华人民共和国劳动合同法" \
   --articles 38,39,40,41,46,47,48,87 \
   --output legal_labor_multi.json
 
-python3 {baseDir}/../dk-trace-report/scripts/build_report_input.py \
+python3 scripts/build_report_input.py \
   --run ./runs/20261120-legal-01 legal_labor_multi.json --adapter merged \
   --answer-file legal_answer.txt \
   --question "劳动合同法第四十七条经济补偿的计算标准" \
@@ -75,13 +78,13 @@ python3 {baseDir}/../dk-trace-report/scripts/build_report_input.py \
   --verify-file legal_verify.json \
   --output report_input.json
 
-python3 {baseDir}/../dk-trace-report/scripts/render_trace_html.py \
+python3 scripts/render_trace_html.py \
   --run ./runs/20261120-legal-01 \
   --config scripts/trace_report.config.json \
   report_input.json \
   --output "劳动合同法第四十七条经济补偿标准.html"
 
-（dsh：产物已在会话工作区，直接展示路径）
+
 ```
 
 ## 接口

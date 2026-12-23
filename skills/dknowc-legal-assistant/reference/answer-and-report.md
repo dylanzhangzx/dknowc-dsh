@@ -2,7 +2,7 @@
 
 ## 一、参数与文件纪律
 
-- **运行产物一律写会话 run 目录**：本次任务先定 `--run <会话工作区独立目录>`（或设 `DKNOWC_RUN_DIR`），检索 JSON、画像、台账、校验记录、报告全部写这里；**禁止写 Skill 安装目录**（脚本会拒绝），`official-docs/` 不再用于运行产物
+- **运行产物一律写会话 run 目录**：本次任务先定 `--run <会话工作区独立目录>`（或设 `DKNOWC_RUN_DIR`），检索 JSON、画像、台账、校验记录、报告全部写这里；**输出不得写到 run 目录之外（含 Skill 安装目录）**（脚本会拒绝），`official-docs/` 不再用于运行产物
 - `legal_search.py --output` / `merge_search_results.py -o` / `websearch_convert.py -o` 写的是 run 目录下的**文件名**；目标文件已存在会拒绝（换文件名或换 run 目录，别覆盖上一轮）
 - 每次接口返回立即落盘；落盘后 `json.load` 校验 `content.data.检索文章`（0 条也要落盘并记录）
 - 重复测试用任务短标识命名：`legal_<任务>_question.txt` / `_answer.txt` / `_selfcheck.json`；固定文件名在部分宿主可能因 Write 规则写入失败
@@ -142,7 +142,9 @@
 | `freshness` | 引用的是与问题对应的法律文本；不评价数据层版本状态 |
 | `no_gap` | 同条但书/例外/分款已核对；未核验项已补搜或标注；算例已复核（含天数口径）；外部检索结论已带截止日期；原文与解释已分开；绝对化表述已做反例检查 |
 
-- **结构化契约（1.0.4，两轨自验收）**：每项写成 `{"verdict": "pass|fail|pending", "basis": "怎么判的", "evidence": ["可回查证据", …]}`；旧字符串写法（“通过：原因”）兼容。**声明"通过"必须带可回查证据**——`[n]`／`第X条`／〔20xx〕文号／日期／年份／文件名／GB 标准号任一；声明通过但证据里没有这些要素，渲染器按 evidence_missing 拦截，不出报告。`fail` 直接否决；`pending` 只作待人工复核提醒，不阻断交付
+- **结构化契约（1.0.4，两轨自验收）**：每项写成 `{"verdict": "pass|fail|pending", "basis": "怎么判的", "evidence": ["可回查证据", …]}`；旧字符串写法（“通过：原因”）兼容。**声明"通过"必须带可回查证据**——`[n]`／`第X条`／〔20xx〕文号／日期／年份／文件名／GB 标准号任一；声明通过但证据里没有这些要素，渲染器按 evidence_missing 拦截（退出码 13），不出报告。`fail` 直接否决（退出码 12）；`pending` 只作待人工复核提醒，不阻断交付
+- **五项必须齐全（1.0.6 继承内核 1.0.3）**：整份缺失、缺项、或某项写成散文导致认不出，都按"AI 验收未执行"拦截（退出码 15）。分母固定为配置应有项数（本产品五项），不会再出现"只交 1 项也算 1/1"的情况
+- **角标必须指向真实材料（内核 1.0.3 起）**：`[n]` 只有 n 属于本次材料集合才算角标；`依据[12]` 这类文号不会被误当角标，但**角标编号写错也不再直接报错**（改 stderr 提示），所以要自查角标与材料的对应关系
 - `fact_basis` 要覆盖答案里的每一条法律判断，包括竞业限制、奖金、报销等旁支；旁支没有条文依据时，正文标“按协议/按通常口径”，不要写成法律结论
 - 自检说明不写接口字段名、枚举、布尔值、内部文件名、文章 ID
 - 自检说明/证据里**优先用可回查要素**：材料编号 `[n]`、条款号、文号、日期都是有效证据；描述成“《法名》第X条挂在载有该条的全文材料”也可以，但要带得上条号或文号
@@ -176,14 +178,14 @@ python3 {baseDir}/scripts/check_answer.py \
   ```json
   "absolute_review": {"36": "本案工龄确实全部在 2008 年后，属事实描述"}
   ```
-- 不要写成 `... | tail -30; echo $?`——那样拿到的是 `tail` 的退出码。直接运行，退出码非 0 不得生成报告
+- 不要写成 `... | tail -30; echo $?`——那样拿到的是 `tail` 的退出码。直接运行；判据是**退出码 0 且输出含 `[GATE-PASS]`**（Windows 下 `python3` 是占位符、零输出，改用 `python`/`py`），任一不满足不得生成报告
 - 复杂题/含外部材料/含数量金额日期或分类判断的题，再按 `{baseDir}/reference/verification-pass.md` 跑独立复核，落盘 `legal_verify.json`；`verdict` 非 `pass` 不得生成最终报告
 
 ## 六、生成报告
 
 ```bash
 # ① 检索/合并产物 → 通用 JSON（渲染器只认通用 JSON）
-python3 {baseDir}/../dk-trace-report/scripts/build_report_input.py \
+python3 {baseDir}/scripts/build_report_input.py \
   --run <run> \
   legal_merged.json --adapter merged \
   --answer-file legal_answer.txt \
@@ -193,7 +195,7 @@ python3 {baseDir}/../dk-trace-report/scripts/build_report_input.py \
   --output report_input.json
 
 # ② 渲染单文件 HTML
-python3 {baseDir}/../dk-trace-report/scripts/render_trace_html.py \
+python3 {baseDir}/scripts/render_trace_html.py \
   --run <run> \
   --config {baseDir}/scripts/trace_report.config.json \
   report_input.json \
@@ -210,12 +212,9 @@ python3 {baseDir}/../dk-trace-report/scripts/render_trace_html.py \
 
 ## 七、交付
 
-```bash
 （dsh：产物已在会话工作区，直接展示路径）
-```
 
 - 交付源必须是 run 目录里的 HTML；`outputs/` 只放这份 HTML，**不复制 `answer.md`、中间 Markdown/TXT，不得把 .md 当交付物展示**
 - 不要 `cd` 到 skill 目录，用绝对路径运行
-- 返回 `need_dest=true` 时用 `--dest <工作区目录>` 重跑
-- 回复中给出 delivered 路径 + 核心结论
+- 回复中给出产物 HTML 绝对路径 + 核心结论
 

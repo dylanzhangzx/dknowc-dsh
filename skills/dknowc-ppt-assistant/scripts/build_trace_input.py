@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""深知可信PPT 的通用输入入口（1.7.0）：统一入口 + 本产品字段透传。
+"""深知可信PPT 的通用输入入口（1.7.0）：上游统一入口 + 本产品字段透传。
 
-在内核 `build_report_input.py`（兄弟 skill dk-trace-report，merged 适配器）之上补充本产品的字段语义：
+在上游 `build_report_input.py`（merged 适配器）之上补充本产品的字段语义：
 - 复用其「检索文章 → materials」映射与 `--policy-files` 文号回填；
-- 透传 merge 产物的 `search_meta`（含 calls 补搜增量）——统一入口只保留
+- 透传 merge 产物的 `search_meta`（含 calls 补搜增量）——上游统一入口只保留
   材料/答案/自检等核心字段，过程条「该路新增 N 篇 · 补充 K 段」依赖 search_meta.calls；
 - 旧式顶层 `检索记录` 归一到 search_meta.calls（label 取 purpose/query 标签）；
 - 顶层 `verification_checks` 透传为渲染器的 `verificationChecks`（需人工复核事项）。
 
-输出仍是标准通用 JSON，渲染器不需要任何本产品定制。用法与内核入口一致：
+输出仍是标准通用 JSON，渲染器不需要任何本产品定制。用法与上游一致：
     python3 build_trace_input.py merged.json --run "$RUN" --output input.json \
         --answer-file answer.txt --question "用户问题" \
         --self-check-file selfcheck.json --stage outline --policy-files
@@ -21,14 +21,6 @@ import json
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
-
-# dsh：内核抽离到插件内兄弟 skill「溯源核验报告生成器」（dk-trace-report），
-# 此处注入其 scripts 目录到 sys.path；上游单 skill 形态下目录不存在、行为不变。
-import sys as _sys
-from pathlib import Path as _Path
-_KERNEL_DIR = _Path(__file__).resolve().parent.parent.parent / "dk-trace-report" / "scripts"
-if _KERNEL_DIR.is_dir():
-    _sys.path.insert(0, str(_KERNEL_DIR))
 
 import build_report_input as base
 from run_paths import RunPathError, SKILL_ROOT, is_within, resolve_input_path, resolve_run_dir
@@ -66,7 +58,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="深知可信PPT：检索/merge 产物 → 通用 JSON")
     parser.add_argument("source_json", help="检索/merge 产物（content.data.检索文章 或顶层 检索文章）")
     parser.add_argument("--run", help="本次运行的独立目录（相对路径基准；必须在 Skill 目录之外）")
-    parser.add_argument("--output", help="输出通用 JSON 文件名；相对名落 --run 目录（默认 input.json）")
+    parser.add_argument("--output", help="输出通用 JSON 文件名；必须落在 --run 目录内（无 --run 时＝当前工作目录）；默认 input.json")
     parser.add_argument("--answer-file", help="最终答案文件（.txt/.md，关键结论带 [n] 角标）")
     parser.add_argument("--answer", help="最终答案文本（文件优先）")
     parser.add_argument("--question", help="用户原始问题")
@@ -161,18 +153,23 @@ def main() -> int:
         payload["verifyRecord"] = verify_record
     carry_runtime_meta(payload, source_meta)
 
+    # 1.0.8（S9 输出路径收敛）：--output 必须落在「允许根」内 —— 有 --run 时＝run 目录；
+    # 无 --run 时＝当前工作目录。相对/绝对/软链一律 resolve() 后校验，越界 exit 2 且不建目录、不写文件。
     raw_output = Path(args.output or "input.json").expanduser()
+    allowed_root = run_dir if run_dir is not None else Path.cwd().resolve()
     if raw_output.is_absolute():
         output = raw_output.resolve()
-    elif run_dir is not None:
-        output = (run_dir / raw_output).resolve()
     else:
-        print("错误：相对 --output 必须同时用 --run 指定运行目录", file=sys.stderr)
-        return 2
+        output = (allowed_root / raw_output).resolve()
     if output.suffix.lower() != ".json":
         output = output.with_suffix(".json")
     if output == SKILL_ROOT or is_within(output, SKILL_ROOT):
         print(f"错误：产物不能写入 Skill 安装目录：{output}", file=sys.stderr)
+        return 2
+    try:
+        output.relative_to(allowed_root.resolve())
+    except ValueError:
+        print(f"错误：--output 必须落在运行目录内（{allowed_root}），不能写到 run 目录之外：{output}", file=sys.stderr)
         return 2
 
     output.parent.mkdir(parents=True, exist_ok=True)

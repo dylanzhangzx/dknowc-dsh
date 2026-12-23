@@ -5,7 +5,7 @@
 self_check / recalled_materials / 标准字段，导致核验报告单多项"未记录"。本脚本在生成 HTML 前强制校验：
 
   1. 材料来源可回溯：每条 materials / recalled_materials 的标题/源网址能在
-     合并产物（merged_all.json 或等价 --clean 同构文件）中找到对应；
+     合并产物（merged_<任务>.json 或等价 --clean 同构文件）中找到对应；
   2. 字段完整性：materials 必须带 excerpts / type（source_url 允许缺省——接口未返回时
      按规则不填、不猜测），recalled_materials 非空；
   3. 角标对应：document_content 的 [n] 角标与 materials 一一对应，无越界；
@@ -20,8 +20,9 @@ self_check / recalled_materials / 标准字段，导致核验报告单多项"未
   python3 scripts/check_materials.py <溯源JSON> <合并产物JSON>
   python3 scripts/check_materials.py --list-fields <溯源JSON>   # 只打印字段清单，不校验
 
-通过输出 {"ok": true, ...}；失败输出 {"ok": false, "errors": [...]} 并以非 0 退出码结束，
-阻断后续渲染（模型必须修正溯源 JSON 后重跑）。
+通过输出 {"ok": true, ...} 且末行含 [GATE-PASS] 标记；失败输出 {"ok": false, "errors": [...]}
+并以非 0 退出码结束，阻断后续渲染（模型必须修正溯源 JSON 后重跑）。
+成功判据 = 退出码 0 且输出含 [GATE-PASS]（Windows 的 python3 空壳零输出，不得当作通过）。
 """
 
 from __future__ import annotations
@@ -44,12 +45,17 @@ def _cm_ws_root() -> "Path":
         _sid = _os.environ.get("DSH_SESSION_ID", "")
         _ws = str(Path.cwd() / "dknowc-output" / (_sid[:8] if _sid else "_default"))
     return Path(_ws).resolve()
-SELF_CHECK_ITEMS = ["事实有据", "结构完整", "无占位残留", "无AI味", "格式合规"]
-# 兼容键名空格差异（"无 AI 味" vs "无AI味"）
-SELF_CHECK_KEYS = {
-    "无AI味": ("无AI味", "无 AI 味"),
-    "无AI味_alt": ("无AI味", "无 AI 味"),
+# 自检五项与内核 1.0.3 口径对齐（键名 → 显示名），须与 config/trace_report.config.json 的
+# selfcheck.labels 及内核 DEFAULT_CONFIG 保持一致。1.0.2 的旧五项名（结构完整/无占位残留/
+# 无AI味/格式合规）在 1.0.3 的"整体替换"语义下会让内核必需键全部落空。
+SELF_CHECK_LABELS = {
+    "fact_basis": "事实有据",
+    "binding": "角标绑定",
+    "consistency": "答案一致",
+    "freshness": "时效确认",
+    "no_gap": "无未核验断言",
 }
+SELF_CHECK_ITEMS = list(SELF_CHECK_LABELS.values())
 
 # 合并产物中可定位材料的字段（--clean 同构，deep_convert / merge 产物均含）
 SOURCE_TITLE_FIELDS = ("文章标题", "标题", "title")
@@ -576,11 +582,12 @@ def check_self_check(sc_raw) -> list[str]:
     主格式（与渲染内核一致）：每项 {"verdict": "pass|fail|pending", "basis": "…", "evidence": ["…"]}；
     声明 pass 必须给非空 evidence（证据要素由渲染内核把关，此处先拦空证据）。
     兼容旧字符串 "通过：说明" / "未通过：说明"（裸"通过"无证据，按内核口径也会被拦）。
-    兼容两种键名写法：'无AI味' 与 '无 AI 味'。
+    键名按去空格归一后比对（"事实 有据" 等价 "事实有据"），项集见 SELF_CHECK_ITEMS。
     """
     errors = []
     if sc_raw is None:
-        return ["self_check 缺失（渲染层将显示五项'未记录'，必须如实写入五项结果）"]
+        return ["self_check 缺失（内核 1.0.3 起按「AI 验收未执行」exit 15 拦截、不生成报告；"
+                "必须如实写入五项结果）"]
     if isinstance(sc_raw, dict):
         present = {_norm_key(k) for k in sc_raw.keys()}
         missing = [k for k in SELF_CHECK_ITEMS if _norm_key(k) not in present]
@@ -631,7 +638,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="校验溯源核验报告 JSON 完整性")
     parser.add_argument("trace_json", help="溯源核验报告 JSON（official-docs/input/）")
     parser.add_argument("merged_json", nargs="?", default=None,
-                        help="合并产物 JSON（merged_all.json 或 --clean 同构文件）；缺省尝试 auto 查找")
+                        help="合并产物 JSON（merged_<任务>.json 或 --clean 同构文件）；缺省仅在候选唯一时自动查找")
     parser.add_argument("--list-fields", action="store_true", help="只打印溯源 JSON 字段清单")
     args = parser.parse_args()
 
@@ -649,13 +656,21 @@ def main() -> int:
 
     merged_path = args.merged_json
     if not merged_path:
-        # 自动查找最近合并产物
+        # 自动查找合并产物：仅当候选唯一时才采用。技能目录可能被多会话并行共享，
+        # 多候选时"取最新"会拿到其他会话的合并产物（校验结果错乱），必须显式指定。
         candidates = sorted(
             (_cm_ws_root() / "official-docs" / "search-results").glob("merged*.json"),
             key=lambda p: p.stat().st_mtime, reverse=True,
         )
         if not candidates:
             raise SystemExit("错误：未找到合并产物 JSON，请显式传入 <合并产物JSON>")
+        if len(candidates) > 1:
+            names = "、".join(c.name for c in candidates[:8])
+            raise SystemExit(
+                f"错误：检测到 {len(candidates)} 个合并产物候选（{names}），无法确定属于本任务。\n"
+                "多会话并行时严禁依赖自动查找——请显式传入本任务的合并产物路径："
+                "python3 scripts/check_materials.py <溯源JSON> <本任务合并产物JSON>"
+            )
         merged_path = str(candidates[0])
     merged = load_json(Path(merged_path).expanduser())
 
@@ -744,6 +759,8 @@ def main() -> int:
     if warnings:
         result["warnings"] = warnings
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    # 跨平台闸门标记：判据 = 退出码 0 且输出含 [GATE-PASS]（零输出≠通过）
+    print("[GATE-PASS] check_materials: 校验通过")
     return 0
 
 
